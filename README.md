@@ -43,7 +43,7 @@ flowchart LR
     B & G & F & T --> I
     I --> R & Q
     R -->|upsert ON CONFLICT| S
-    I -. "Asset ingested.*" .-> D
+    I -.->|"Asset ingested.*"| D
     D -->|dbt build| N --> M
     S --> N
     M --> MB
