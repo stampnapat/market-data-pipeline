@@ -128,6 +128,8 @@ No daily return is reported across such a gap: `mart_daily_volatility` leaves th
 NULL when two closes are more than `dim_asset.max_return_gap_days` apart (1 for daily
 series, 5 for business-day series, enough for a weekend plus a holiday). A 6% move over
 two weeks is not one day's move, and counting it as one would inflate the volatility.
+For the same reason `mart_moving_averages` leaves a 7- or 30-observation average NULL
+while its window spans such a gap.
 
 ### Local development
 

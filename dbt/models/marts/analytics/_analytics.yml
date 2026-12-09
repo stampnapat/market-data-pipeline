@@ -4,7 +4,8 @@ models:
   - name: mart_moving_averages
     description: >
       7- and 30-observation simple moving averages of the daily close per asset,
-      plus a simple trend label (7-day MA above 30-day MA = up). NULL until a window is full.
+      plus a simple trend label (7-day MA above 30-day MA = up). NULL until a window is full,
+      and NULL while a window spans a gap wider than dim_asset.max_return_gap_days.
     data_tests:
       - unique_combination_of_columns:
           arguments:
@@ -94,3 +95,46 @@ unit_tests:
         - {asset_id: 4, price_date: 2026-11-08, daily_return_pct: null}
         - {asset_id: 4, price_date: 2026-11-09, daily_return_pct: '1.0000'}
         - {asset_id: 4, price_date: 2026-11-21, daily_return_pct: null}
+
+  - name: moving_average_window_does_not_span_a_missing_stretch
+    description: >
+      A 7-observation window that reaches back across a gap wider than the asset's
+      max_return_gap_days is not a 7-day average, so it is NULL until 7 observations
+      after the gap exist.
+    model: mart_moving_averages
+    given:
+      - input: ref('dim_asset')
+        rows:
+          - {asset_id: 4, asset_code: TH_GOLD_BAR_965, asset_class: precious_metal, max_return_gap_days: 1}
+      - input: ref('fact_price')
+        rows:
+          - {asset_id: 4, price_date: 2026-11-01, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-02, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-03, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-04, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-05, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-06, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-07, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-20, close_price: 200}
+          - {asset_id: 4, price_date: 2026-11-21, close_price: 200}
+          - {asset_id: 4, price_date: 2026-11-22, close_price: 200}
+          - {asset_id: 4, price_date: 2026-11-23, close_price: 200}
+          - {asset_id: 4, price_date: 2026-11-24, close_price: 200}
+          - {asset_id: 4, price_date: 2026-11-25, close_price: 200}
+          - {asset_id: 4, price_date: 2026-11-26, close_price: 200}
+    expect:
+      rows:
+        - {asset_id: 4, price_date: 2026-11-01, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-02, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-03, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-04, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-05, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-06, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-07, ma_7: '100.00000000'}
+        - {asset_id: 4, price_date: 2026-11-20, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-21, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-22, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-23, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-24, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-25, ma_7: null}
+        - {asset_id: 4, price_date: 2026-11-26, ma_7: '200.00000000'}
