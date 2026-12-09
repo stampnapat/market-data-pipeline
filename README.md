@@ -228,6 +228,7 @@ What the first weeks of data show (early November 2026):
 | dbt | composite-key uniqueness, `positive`, OHLC consistency, FX never on weekends | |
 | dbt | every source row finds its `dim_asset` and `dim_date` row (fact_price inner-joins them) | build fails instead of rows silently dropping |
 | dbt | no missing crypto day (calendar LEFT JOIN), 24 candles per day (warn), FX plausibility band (warn) | |
+| dbt | daily return more than 4 SD from the previous 30 returns (warn) | flagged for a human, never removed: the first hits were the real BTC/ETH sell-off of 3–4 Dec 2026 |
 | dbt | source freshness per cadence (Binance 26 h, FX 4 days, Thai gold 3 days) | separate red task, marts still build |
 
 ## Design decisions and trade-offs
