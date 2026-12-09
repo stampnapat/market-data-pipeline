@@ -156,7 +156,8 @@ dbt/
   seeds/                  asset_reference.csv
 tests/                    pytest with saved API responses (fixtures/)
 infra/postgres/init.sh    databases, layer schemas, least-privilege roles
-scripts/                  completeness check, CI table setup, Metabase dashboard-as-code
+scripts/                  completeness check, CI table setup, Metabase dashboard-as-code,
+                          one-off raw Parquet → Delta migration
 .github/workflows/ci.yml  ruff, pytest, dbt build on a fresh Postgres
 ```
 
@@ -268,8 +269,9 @@ latest-only Thai gold: those files were its only raw history.
 
 **One file per symbol per day (small files).** 24 rows per partition is the classic
 small-file problem, accepted because it makes "re-run one day" a single overwrite
-and lets backfill runs proceed in parallel without contention. Compaction would
-fix it at scale.
+and lets backfill runs proceed in parallel without contention. Delta's `OPTIMIZE`
+can't merge files across `(symbol, date)` partitions, so at scale the fix would be
+coarser partitions (by month) rather than compaction.
 
 **Config-driven sources.** A `DatasetSpec` holds everything that differs per
 dataset (key, schema, DDL, row checks, whether empty is normal). Validation,
@@ -289,7 +291,7 @@ incremental and idempotent. dbt runs from its own virtualenv because dbt-core an
 Airflow pin conflicting dependencies; versions are pinned identically in the image
 and `pyproject.toml`.
 
-**Exact numbers.** Prices are `Decimal` in Python, `decimal128(28, 8)` in Parquet
+**Exact numbers.** Prices are `Decimal` in Python, `decimal128(28, 8)` in Arrow and Delta
 and `numeric(28, 8)` in Postgres; JSON floats are parsed straight to `Decimal`.
 
 **Least privilege and secrets.** Credentials come only from `.env` (git-ignored)
