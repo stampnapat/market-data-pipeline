@@ -120,6 +120,11 @@ On weekends Thai dealers still publish prices while spot gold and FX don't trade
 the premium for a Saturday or Sunday is measured against Friday's spot and FX (the
 latest values at most 4 days old). That is why it can step on weekends.
 
+The straight segments in the Thai gold charts between 26 November and 9 December are
+a real gap, not interpolated data: the source is latest-only, and runs that started late
+threw those days away before the fix described in
+[docs/design-review.md](docs/design-review.md#late-thai-gold-runs-threw-data-away).
+
 ### Local development
 
 ```bash
@@ -156,7 +161,8 @@ dbt/
   seeds/                  asset_reference.csv
 tests/                    pytest with saved API responses (fixtures/)
 infra/postgres/init.sh    databases, layer schemas, least-privilege roles
-scripts/                  completeness check, CI table setup, Metabase dashboard-as-code
+scripts/                  completeness check, CI table setup, Metabase dashboard-as-code,
+                          one-off raw Parquet → Delta migration
 .github/workflows/ci.yml  ruff, pytest, dbt build on a fresh Postgres
 ```
 
@@ -172,6 +178,7 @@ erDiagram
         text asset_class
         text quote_currency
         text price_unit
+        int observations_per_year "annualizes volatility"
     }
     dim_date {
         int date_key PK "YYYYMMDD"
@@ -180,8 +187,8 @@ erDiagram
         bool is_weekend
     }
     fact_price {
-        int date_key FK
-        int asset_id FK
+        int date_key FK, UK "unique (asset_id, date_key)"
+        int asset_id FK, UK
         numeric open_price
         numeric high_price
         numeric low_price
@@ -190,6 +197,7 @@ erDiagram
         numeric bid_price
         numeric ask_price
         bool is_complete_day
+        timestamptz loaded_at "incremental watermark"
     }
 ```
 
@@ -268,8 +276,9 @@ latest-only Thai gold: those files were its only raw history.
 
 **One file per symbol per day (small files).** 24 rows per partition is the classic
 small-file problem, accepted because it makes "re-run one day" a single overwrite
-and lets backfill runs proceed in parallel without contention. Compaction would
-fix it at scale.
+and lets backfill runs proceed in parallel without contention. Delta's `OPTIMIZE`
+can't merge files across `(symbol, date)` partitions, so at scale the fix would be
+coarser partitions (by month) rather than compaction.
 
 **Config-driven sources.** A `DatasetSpec` holds everything that differs per
 dataset (key, schema, DDL, row checks, whether empty is normal). Validation,
@@ -289,7 +298,7 @@ incremental and idempotent. dbt runs from its own virtualenv because dbt-core an
 Airflow pin conflicting dependencies; versions are pinned identically in the image
 and `pyproject.toml`.
 
-**Exact numbers.** Prices are `Decimal` in Python, `decimal128(28, 8)` in Parquet
+**Exact numbers.** Prices are `Decimal` in Python, `decimal128(28, 8)` in Arrow and Delta
 and `numeric(28, 8)` in Postgres; JSON floats are parsed straight to `Decimal`.
 
 **Least privilege and secrets.** Credentials come only from `.env` (git-ignored)
