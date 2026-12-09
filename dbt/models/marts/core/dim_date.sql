@@ -1,8 +1,10 @@
--- Calendar dimension: one row per day. Range set by vars in dbt_project.yml.
+-- Calendar dimension: one row per day, from var dim_date_start to one year after
+-- today. The end moves with the build date, so the calendar can't run out under the
+-- fact table (which inner-joins it); assert_every_price_row_has_dimensions guards it.
 with days as (
     select generate_series(
         '{{ var("dim_date_start") }}'::date,
-        '{{ var("dim_date_end") }}'::date,
+        (current_date + interval '1 year')::date,
         interval '1 day'
     )::date as date_day
 )

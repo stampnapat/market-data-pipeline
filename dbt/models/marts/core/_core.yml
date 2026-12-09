@@ -22,6 +22,14 @@ models:
           - accepted_values:
               arguments:
                 values: [crypto, precious_metal, fx]
+      - name: observations_per_year
+        description: >
+          How many price observations the asset has in a year, used to annualize
+          volatility: 365 for series priced every calendar day (crypto, and Thai gold,
+          whose dealers also publish on weekends), 252 for business-day series (ECB FX,
+          spot gold). A property of the asset, not of its class: Thai gold and spot gold
+          are both precious_metal but are observed on different calendars.
+        data_tests: [not_null, positive]
 
   - name: fact_price
     description: >

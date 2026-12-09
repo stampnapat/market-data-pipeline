@@ -6,5 +6,6 @@ select
     asset_class,
     quote_currency,
     price_unit,
-    source_system
+    source_system,
+    observations_per_year  -- price observations per year, for annualizing volatility
 from {{ ref('asset_reference') }}

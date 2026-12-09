@@ -11,8 +11,8 @@ clean-targets: [target, dbt_packages]
 
 vars:
   dim_date_start: "2026-01-01"
-  dim_date_end: "2027-12-31"
   fact_lookback_days: 3  # incremental fact_price re-processes this many recent days
+  fact_loaded_at_overlap: "1 hour"  # > longest staging load transaction (see fact_price)
 
 models:
   market_data:
@@ -31,5 +31,8 @@ seeds:
   market_data:
     +schema: staging
     asset_reference:
+      # 6 rows: always drop and reload, so adding a column never breaks a scheduled build
+      +full_refresh: true
       +column_types:
         asset_id: integer
+        observations_per_year: integer

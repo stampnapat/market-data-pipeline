@@ -224,6 +224,7 @@ What the first weeks of data show (early November 2026):
 | Postgres | primary key on every staging table | upsert can't create duplicates |
 | dbt | unique / not_null / accepted_values / relationships on keys and FKs | `dbt build` stops downstream models |
 | dbt | composite-key uniqueness, `positive`, OHLC consistency, FX never on weekends | |
+| dbt | every source row finds its `dim_asset` and `dim_date` row (fact_price inner-joins them) | build fails instead of rows silently dropping |
 | dbt | no missing crypto day (calendar LEFT JOIN), 24 candles per day (warn), FX plausibility band (warn) | |
 | dbt | source freshness per cadence (Binance 26 h, FX 4 days, Thai gold 3 days) | separate red task, marts still build |
 
@@ -296,6 +297,11 @@ via environment variables. Ingestion and dbt use `loader`; Metabase uses
   Testing the gold marts with a synthetic 90-day backfill showed only 3 of 65 days
   reaching the fact table: old-dated backfills were silently skipped. It now selects
   by *load time* (`loaded_at`), and the same test passes all 65 days.
+- That `loaded_at` watermark still had a gap: Postgres `now()` is the time the load
+  transaction *started*, and MVCC hides rows until they commit. A load that started before
+  a dbt build and committed after it carried a timestamp older than the watermark, so an
+  old-dated row was skipped for good (reproduced by back-dating one row). The watermark
+  now has a 1-hour overlap; re-processing it is harmless because the fact is delete + insert.
 
 ## Future work
 

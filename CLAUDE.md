@@ -1,0 +1,68 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A local batch pipeline: daily ingestion from four APIs (Binance klines, Twelve Data XAU/USD, Frankfurter USD/THB, a Thai gold JSON mirror) goes to Parquet in MinIO, is upserted into Postgres `staging`, then dbt models it into `intermediate` and `marts`, which Metabase reads. Airflow 3 (LocalExecutor) orchestrates all of it, and everything runs through `docker compose up -d`. README.md has the full design rationale and the data quality matrix.
+
+## Commands
+
+Local dev (Python 3.12, uv). dbt and the ingestion code read connection settings from env vars, so source `.env` first:
+
+```bash
+uv venv --python 3.12 .venv && source .venv/bin/activate
+uv pip install -e ".[dev,dbt]"
+set -a; source .env; set +a
+
+pytest                                   # unit tests: no network, MinIO or Postgres
+pytest tests/test_frankfurter.py::test_name   # single test
+ruff check . && ruff format --check .    # CI runs both; line length 100
+cd dbt && dbt build --profiles-dir .     # needs local Postgres from docker compose
+dbt build --profiles-dir . --select fact_price+   # one model and its downstream
+```
+
+Stack and backfills:
+
+```bash
+docker compose up -d && docker compose ps
+docker compose exec airflow-scheduler airflow backfill create \
+  --dag-id binance_klines --from-date 2026-08-07 --to-date 2026-11-04
+```
+
+CI (`.github/workflows/ci.yml`) runs ruff and pytest, then on a fresh Postgres it runs `infra/postgres/init.sh` and `scripts/create_staging_tables.py` (empty staging tables built from each DatasetSpec's DDL), followed by `dbt build`. CI's dbt tests therefore run against empty tables.
+
+## Architecture
+
+**Config-driven ingestion.** `config/sources.yml` lists the datasets. Each entry has a `type`, which `src/ingestion/sources/registry.py` (`SOURCE_TYPES`) maps to a `Source` subclass. A source class sets `type_name` and a class-level `spec: DatasetSpec` (`src/ingestion/datasets.py`), and implements `fetch(start, end)` for the half-open UTC window `[start, end)`. The `DatasetSpec` holds everything that varies per dataset: natural key, partition field, Arrow schema, staging table and DDL, row-check function, and `allow_empty`. Validation (`validation.py`), the MinIO writer (`storage/minio.py`) and the Postgres upsert loader (`storage/postgres.py`) are generic and read only the spec.
+
+Adding a source means four things: write the Source class with its spec (put the row check in `validation.py`), register it in `SOURCE_TYPES`, add a YAML entry, and add the dbt side (source in `dbt/models/staging/_sources.yml`, a `stg_` view, a branch in `fact_price`, and a row in `dbt/seeds/asset_reference.csv`). No DAG code changes.
+
+**DAGs.** `dags/ingest_sources.py` is a DAG factory that builds one DAG per YAML entry, with `dag_id` = source name. Each DAG has two tasks: `ingest_to_raw` (fetch → validate → write Parquet and quarantine) and `load_to_staging` (upsert in a single transaction). The second task emits the Airflow Asset `ingested.<source>`. `dags/dbt_transform.py` is scheduled on the OR of all those assets and runs `dbt build`, then `dbt source freshness` as a separate non-blocking task. Shared Asset helpers live in `dags/pipeline_assets.py`. Keep heavy imports inside task functions so DAG parsing stays fast.
+
+**Timetable semantics.** Ingestion uses `CronDataIntervalTimetable("0 0 * * *")`. The run for day D fetches exactly D 00:00 to D+1 00:00 UTC and starts only after D ends. `catchup=False`, so history is loaded with `airflow backfill create`. Airflow passes `pendulum` datetimes, and a regression test covers this (`pendulum` is a dev dependency).
+
+**Idempotency is a core invariant. Preserve it in every change:**
+- Raw: `raw/<dataset>/symbol=<X>/date=<D>/data.parquet` is overwritten on re-run. Rejects go to `raw/_quarantine/<dataset>/date=<D>/rejects.parquet` with `_reject_reason`.
+- Staging: `INSERT ... ON CONFLICT (key) DO UPDATE` on the spec's key. Staging tables also carry `_ingested_at`, `_source_file` and `_loaded_at`.
+- `fact_price`: incremental delete+insert on `(asset_id, date_key)`. It selects its batch by **`loaded_at`** (rows loaded since the last build) minus a `fact_loaded_at_overlap` (because `now()` is transaction start time, so late commits carry older timestamps), plus a `fact_lookback_days` lookback, not by price date. Selecting by price date silently dropped backfilled days.
+
+**Validation rules.** Rows that fail a check are quarantined, not dropped. Exact duplicates are collapsed. Conflicting duplicates on the key are all quarantined. The task fails if more than 5% of rows are defects (`candle_not_closed` doesn't count as a defect) or if the batch is empty when `allow_empty` is False.
+
+**dbt.** Layers map directly to schemas (`staging`, `intermediate`, `marts`) through `macros/generate_schema_name.sql`, which drops dbt's `<target>_<custom>` prefixing. Staging and intermediate are views; marts are tables. `fact_price` grain is one row per asset per day. Custom generic tests (`positive`, `expression_is_true`, `unique_combination_of_columns`) live in `dbt/tests/generic/`, so the project needs no dbt packages. In Docker, dbt runs from a separate venv (`/opt/dbt-venv`) because its pins conflict with Airflow's. When bumping versions, keep `pyproject.toml` `[dbt]` and `docker/airflow/Dockerfile` pinned identically.
+
+## Conventions
+
+- Money is exact everywhere: `Decimal` in Python (parse JSON with `parse_float=Decimal`), `PRICE = decimal128(28, 8)` in Parquet, `numeric(28, 8)` in Postgres. Never use floats.
+- Tests use saved API responses in `tests/fixtures/` and monkeypatch `requests.get` (see `tests/conftest.py`). MinIO tests use a local folder as the bucket. Never let tests hit the network.
+- Credentials come only from env vars (`src/ingestion/settings.py`). Defaults point at `localhost`; containers override them with service names (`postgres`, `minio:9000`). The Twelve Data key goes in the `Authorization` header, never in URL params, because the URL leaks into logs. A test asserts this.
+- Roles: ingestion and dbt connect as `loader`; Metabase connects as `metabase_reader`, which has `SELECT` on `marts` only (`infra/postgres/init.sh`). Anything the dashboard needs must therefore be in `marts`.
+- Source quirks handled in code: Frankfurter snaps non-business days to the previous Friday, so dates outside the window are filtered out. Twelve Data returns HTTP 400 "No data is available" for empty windows, which is treated as empty. Thai gold has latest-only data and can't be backfilled. Weekend spot gold bars are dropped in dbt.
+- `dags/hello_pipeline.py` is a tutorial DAG and isn't part of the pipeline.
+
+## Course materials
+
+- Course documents live in `docs/course/` (gitignored, local only): `database/` (Database Systems), `data_mining/` (Data Warehouse, ETL, Preprocessing), `databricks/` (Databricks for Data Engineer bootcamp study sheets).
+- Read the summaries in `docs/course/notes/` first (start with `notes/README.md`). Open a full PDF only when you need more detail.
+- When reviewing or proposing improvements, ground them in these principles and cite the file and section, e.g. `notes/database.md` → Ch2 composite index.
+- Explain in Thai to the user; technical terms may stay in English.
