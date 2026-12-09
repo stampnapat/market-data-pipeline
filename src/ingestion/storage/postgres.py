@@ -26,12 +26,27 @@ def staging_columns(spec: DatasetSpec) -> list[str]:
 
 
 def upsert_sql(spec: DatasetSpec) -> str:
-    """Same key again -> update the row instead of inserting a duplicate (like Delta MERGE)."""
+    """Same key again -> update the row instead of inserting a duplicate (like Delta MERGE).
+
+    The update only fires when a dataset value actually changed (like comparing a
+    hash of the values before a MERGE). A re-run that delivers the same data leaves
+    the row alone, so _loaded_at means "when this row last changed" and dbt's
+    incremental models don't re-process unchanged days. _ingested_at / _source_file
+    therefore point at the load that last changed the row.
+    """
     columns = staging_columns(spec)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns if c not in spec.key_fields)
+    values = [c for c in spec.arrow_schema.names if c not in spec.key_fields]
+    changed = (
+        f" WHERE ({', '.join(f't.{c}' for c in values)})"
+        f" IS DISTINCT FROM ({', '.join(f'EXCLUDED.{c}' for c in values)})"
+        if values
+        else ""
+    )
     return (
-        f"INSERT INTO {spec.staging_table} ({', '.join(columns)}) VALUES %s "
-        f"ON CONFLICT ({', '.join(spec.key_fields)}) DO UPDATE SET {updates}, _loaded_at = now();"
+        f"INSERT INTO {spec.staging_table} AS t ({', '.join(columns)}) VALUES %s "
+        f"ON CONFLICT ({', '.join(spec.key_fields)}) DO UPDATE SET {updates}, _loaded_at = now()"
+        f"{changed};"
     )
 
 

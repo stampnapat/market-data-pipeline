@@ -5,6 +5,11 @@ we read a free third-party JSON mirror of its latest announcement. Limitations:
 - latest announcement only: there is NO history, backfilled days stay empty;
 - a run captures the day's last announcement (the DAG runs at 07:00 Bangkok, after
   the market has closed), not every intraday update;
+- unlike the other sources, a run keeps an announcement NEWER than its window: when a
+  run starts late (machine off, scheduler down), the window's own day is already gone
+  from the mirror, and the newer announcement may not be on it by the next run either.
+  It is stored under its real announced_at, so this stays idempotent, and
+  int_thai_gold__daily_close keeps the last announcement of each day;
 - the mirror is a dependency we don't control; a format change fails the task loudly.
 Swapping in a better source later = a new Source class with the same DatasetSpec.
 """
@@ -94,14 +99,21 @@ class ThaiGoldSource(Source):
 
         data = payload["response"]
         announced_at, number = parse_announcement(data["update_date"], data["update_time"])
-        if not start <= announced_at < end:
+        if announced_at < start:
             log.info(
-                "Latest announcement %s is outside %s..%s; this source has no history",
+                "Latest announcement %s is older than %s; this source has no history",
+                announced_at,
+                start,
+            )
+            return []
+        if announced_at >= end:
+            log.warning(
+                "Run is late: latest announcement %s is after %s..%s, so that window's "
+                "own prices are gone; keeping the newer announcement instead",
                 announced_at,
                 start,
                 end,
             )
-            return []
 
         records = [
             {

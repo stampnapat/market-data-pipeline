@@ -102,7 +102,9 @@ docker compose exec airflow-scheduler airflow backfill create \
 
 Each run fetches exactly its UTC day. `dbt_transform` runs automatically after
 loads. Re-running a range is safe (see *Idempotency*). The Thai gold source has
-no history, so it can't be backfilled.
+no history, so it can't be backfilled. A Thai gold run that starts late keeps the
+newer announcement it finds instead of nothing, so only the days the machine was off
+are lost, not the day it comes back.
 
 ### Dashboard
 
@@ -226,6 +228,7 @@ What the first weeks of data show (early November 2026):
 | dbt | composite-key uniqueness, `positive`, OHLC consistency, FX never on weekends | |
 | dbt | every source row finds its `dim_asset` and `dim_date` row (fact_price inner-joins them) | build fails instead of rows silently dropping |
 | dbt | no missing crypto day (calendar LEFT JOIN), 24 candles per day (warn), FX plausibility band (warn) | |
+| dbt | daily return more than 4 SD from the previous 30 returns (warn) | flagged for a human, never removed: the first hits were the real BTC/ETH sell-off of 3–4 Dec 2026 |
 | dbt | source freshness per cadence (Binance 26 h, FX 4 days, Thai gold 3 days) | separate red task, marts still build |
 
 ## Design decisions and trade-offs
@@ -260,8 +263,9 @@ needed a source class and a YAML entry, and no new DAG code.
 
 **Interval timetable.** The run for day D starts after D ends, with
 `data_interval_start/end` = D 00:00 to D+1 00:00 UTC, so a day is only fetched
-once all its candles are closed. Manual triggers on interval timetables cover the
-previous complete day; we use `airflow backfill create` for history.
+once all its candles are closed. In Airflow 3 a manual trigger has no data interval,
+so the task falls back to the previous complete UTC day (`ingestion.windows`); we use
+`airflow backfill create` for history.
 
 **Asset-triggered dbt.** `dbt_transform` runs when any ingestion DAG reports new
 rows instead of at a guessed time. OR rather than AND, so a failing Thai gold
@@ -302,6 +306,10 @@ via environment variables. Ingestion and dbt use `loader`; Metabase uses
   a dbt build and committed after it carried a timestamp older than the watermark, so an
   old-dated row was skipped for good (reproduced by back-dating one row). The watermark
   now has a 1-hour overlap; re-processing it is harmless because the fact is delete + insert.
+- The README promised that a manual trigger fetches the previous complete day, but in
+  Airflow 3 a manually triggered run has no logical date and so no data interval: every
+  ingestion task died with `KeyError: 'data_interval_start'`. Found by pressing Trigger;
+  the fallback is now explicit and unit-tested.
 
 ## Future work
 

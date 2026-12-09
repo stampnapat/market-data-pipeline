@@ -32,6 +32,7 @@ packages = ["src/ingestion"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = ["integration: needs a Postgres warehouse (env vars from .env); skipped otherwise"]
 
 [tool.ruff]
 line-length = 100
