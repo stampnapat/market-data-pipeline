@@ -224,6 +224,7 @@ What the first weeks of data show (early November 2026):
 | Postgres | primary key on every staging table | upsert can't create duplicates |
 | dbt | unique / not_null / accepted_values / relationships on keys and FKs | `dbt build` stops downstream models |
 | dbt | composite-key uniqueness, `positive`, OHLC consistency, FX never on weekends | |
+| dbt | every source row finds its `dim_asset` and `dim_date` row (fact_price inner-joins them) | build fails instead of rows silently dropping |
 | dbt | no missing crypto day (calendar LEFT JOIN), 24 candles per day (warn), FX plausibility band (warn) | |
 | dbt | source freshness per cadence (Binance 26 h, FX 4 days, Thai gold 3 days) | separate red task, marts still build |
 

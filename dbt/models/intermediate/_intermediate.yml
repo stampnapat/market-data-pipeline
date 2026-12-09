@@ -5,3 +5,7 @@ models:
     description: Hourly Binance candles rolled up to daily OHLCV per asset (UTC days).
   - name: int_thai_gold__daily_close
     description: Last Thai gold announcement of each Bangkok-local day per product.
+  - name: int_prices__daily_unioned
+    description: >
+      Every source normalised to one row per asset_code per day (OHLC, optional volume
+      and dealer bid/ask). fact_price adds the surrogate keys on top of it.
