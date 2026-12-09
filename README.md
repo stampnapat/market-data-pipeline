@@ -120,6 +120,11 @@ On weekends Thai dealers still publish prices while spot gold and FX don't trade
 the premium for a Saturday or Sunday is measured against Friday's spot and FX (the
 latest values at most 4 days old). That is why it can step on weekends.
 
+The straight segments in the Thai gold charts between 26 November and 9 December are
+a real gap, not interpolated data: the source is latest-only, and runs that started late
+threw those days away before the fix described in
+[docs/design-review.md](docs/design-review.md#late-thai-gold-runs-threw-data-away).
+
 ### Local development
 
 ```bash
@@ -173,6 +178,7 @@ erDiagram
         text asset_class
         text quote_currency
         text price_unit
+        int observations_per_year "annualizes volatility"
     }
     dim_date {
         int date_key PK "YYYYMMDD"
@@ -181,8 +187,8 @@ erDiagram
         bool is_weekend
     }
     fact_price {
-        int date_key FK
-        int asset_id FK
+        int date_key FK, UK "unique (asset_id, date_key)"
+        int asset_id FK, UK
         numeric open_price
         numeric high_price
         numeric low_price
@@ -191,6 +197,7 @@ erDiagram
         numeric bid_price
         numeric ask_price
         bool is_complete_day
+        timestamptz loaded_at "incremental watermark"
     }
 ```
 
