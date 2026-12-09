@@ -102,7 +102,9 @@ docker compose exec airflow-scheduler airflow backfill create \
 
 Each run fetches exactly its UTC day. `dbt_transform` runs automatically after
 loads. Re-running a range is safe (see *Idempotency*). The Thai gold source has
-no history, so it can't be backfilled.
+no history, so it can't be backfilled. A Thai gold run that starts late keeps the
+newer announcement it finds instead of nothing, so only the days the machine was off
+are lost, not the day it comes back.
 
 ### Dashboard
 

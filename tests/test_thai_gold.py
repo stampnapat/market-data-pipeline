@@ -69,9 +69,18 @@ def test_announcement_inside_window_gives_bar_and_ornament(source):
     assert "educational" in source.calls[0]["User-Agent"]  # identifies itself politely
 
 
-def test_past_window_is_empty_because_there_is_no_history(source):
+def test_window_after_the_announcement_is_empty_because_there_is_no_history(source):
+    tomorrow = DAY_START + timedelta(days=1)
+    assert source.fetch(tomorrow, tomorrow + timedelta(days=1)) == []
+
+
+def test_late_run_keeps_the_newer_announcement_instead_of_losing_it(source):
+    # The run for the day before started late: its own day is gone from the mirror,
+    # so it keeps the newer announcement under its real timestamp.
     yesterday = DAY_START - timedelta(days=1)
-    assert source.fetch(yesterday, DAY_START) == []
+    records = source.fetch(yesterday, DAY_START)
+    assert len(records) == 2
+    assert {r["announced_at"] for r in records} == {ANNOUNCED}
 
 
 def test_accepts_pendulum_window_from_airflow(source):
