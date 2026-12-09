@@ -283,6 +283,10 @@ via environment variables. Ingestion and dbt use `loader`; Metabase uses
 
 ## Lessons from building it
 
+A later review found eleven more problems, three of which could lose data silently; see
+[docs/design-review.md](docs/design-review.md) for each one, its fix and how it was verified.
+
+
 - Airflow passes `pendulum` datetimes; `(end - start) / timedelta` failed in Airflow
   but passed locally. Now covered by a regression test.
 - A completeness query using `GROUP BY` on existing rows reported zero gaps while a
