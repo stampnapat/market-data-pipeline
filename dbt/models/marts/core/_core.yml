@@ -34,9 +34,13 @@ models:
   - name: fact_price
     description: >
       Daily prices for every asset in one table. Grain: one row per (asset_id, date_key).
-      Crypto has real OHLCV; FX has one fixing per business day (O=H=L=C);
+      A periodic snapshot fact (the state of each price once a day), not a transaction
+      fact. Crypto has real OHLCV; FX has one fixing per business day (O=H=L=C);
       Thai gold uses the day's last announcement (close = dealer sell price,
       bid/ask = dealer buy/sell).
+      Measures: prices are non-additive. Summing them over days or assets means
+      nothing, so aggregate with first/last, avg, min or max. `volume` is additive over
+      days for one asset only, because units differ between assets.
     data_tests:
       - unique_combination_of_columns:
           arguments:
@@ -59,5 +63,33 @@ models:
               arguments:
                 to: ref('dim_asset')
                 field: asset_id
+      - name: open_price
+        description: First price of the day. Non-additive.
+        meta: {additivity: non-additive}
+      - name: high_price
+        description: Highest price of the day. Non-additive (use max).
+        meta: {additivity: non-additive}
+      - name: low_price
+        description: Lowest price of the day. Non-additive (use min).
+        meta: {additivity: non-additive}
       - name: close_price
+        description: >
+          Last price of the day in the asset's quote currency and unit (see dim_asset).
+          Non-additive: use the last value or an average, never a sum.
+        meta: {additivity: non-additive}
         data_tests: [not_null, positive]
+      - name: volume
+        description: >
+          Base-asset volume traded that day (crypto only, NULL elsewhere). Additive over
+          days for one asset; not across assets.
+        meta: {additivity: semi-additive}
+      - name: bid_price
+        description: Dealer buy price (Thai gold only, NULL elsewhere). Non-additive.
+        meta: {additivity: non-additive}
+      - name: ask_price
+        description: Dealer sell price (Thai gold only, NULL elsewhere). Non-additive.
+        meta: {additivity: non-additive}
+      - name: observation_count
+        description: Source observations behind the row (24 hourly candles for a full crypto day, 1 otherwise).
+      - name: is_complete_day
+        description: False when a crypto day has fewer than 24 hourly candles.
