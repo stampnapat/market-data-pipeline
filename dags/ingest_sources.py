@@ -35,12 +35,12 @@ def build_ingestion_dag(source_name: str, source_type: str) -> None:
     )
     def ingestion():
         @task
-        def ingest_to_raw(**context) -> list[str]:
-            """Fetch one day, validate it, write Parquet (+ quarantine) to MinIO."""
+        def ingest_to_raw(**context) -> dict | None:
+            """Fetch one day, validate it, write it (+ quarantine) to the Delta raw layer."""
             # Imports live inside tasks so the dag-processor can parse this file quickly
             from ingestion.settings import MinioSettings
             from ingestion.sources.registry import load_sources
-            from ingestion.storage.minio import make_filesystem, write_quarantine, write_raw
+            from ingestion.storage.delta import write_quarantine, write_raw
             from ingestion.validation import validate_records
             from ingestion.windows import resolve_window
 
@@ -56,27 +56,38 @@ def build_ingestion_dag(source_name: str, source_type: str) -> None:
             result = validate_records(records, source.spec, now=datetime.now(UTC))
 
             settings = MinioSettings.from_env()
-            s3 = make_filesystem(settings)
-            paths = write_raw(result.valid, source.spec, source_name, s3, settings.bucket)
+            options = settings.delta_storage_options()
+            batch = write_raw(result.valid, source.spec, source_name, settings.base_uri, options)
             write_quarantine(
-                result.quarantined, source.spec, source_name, start.date(), s3, settings.bucket
+                result.quarantined,
+                source.spec,
+                source_name,
+                start.date(),
+                settings.base_uri,
+                options,
             )
-            return paths  # small list of file paths -> fine to pass via XCom
+            # Small dict (table URI, version, partitions) -> fine to pass via XCom
+            return batch.to_xcom() if batch else None
 
         # On success, mark "ingested.<source>" as updated -> triggers the dbt DAG
         @task(outlets=[ingested_asset(source_name)])
-        def load_to_staging(paths: list[str]) -> int:
-            """Upsert the day's raw files into the source's staging table."""
+        def load_to_staging(batch: dict | None) -> int:
+            """Upsert the run's raw partitions into the source's staging table."""
             from ingestion.settings import MinioSettings, WarehouseSettings
             from ingestion.sources.registry import load_sources
-            from ingestion.storage.minio import make_filesystem
-            from ingestion.storage.postgres import connect, load_files
+            from ingestion.storage.delta import RawBatch, read_raw
+            from ingestion.storage.postgres import connect, load_table
 
             spec = load_sources(CONFIG_PATH)[source_name].spec
-            s3 = make_filesystem(MinioSettings.from_env())
+            table, source = None, "empty batch"  # a day the spec allows to be empty
+            if batch is not None:
+                raw = RawBatch.from_xcom(batch)
+                # Reads the version ingest_to_raw recorded, so a retry loads the same rows
+                table = read_raw(raw, MinioSettings.from_env().delta_storage_options())
+                source = raw.source
             conn = connect(WarehouseSettings.from_env())
             try:
-                return load_files(conn, s3, paths, spec)
+                return load_table(conn, table, source, spec)
             finally:
                 conn.close()
 

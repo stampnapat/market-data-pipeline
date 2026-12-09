@@ -6,7 +6,8 @@ requires-python = ">=3.11"
 dependencies = [
     "requests>=2.32",
     "pyyaml>=6.0",
-    "pyarrow>=17",
+    "pyarrow>=21",  # deltalake needs >= 21
+    "deltalake~=1.7.0",  # raw layer as Delta tables, without Spark
     "psycopg2-binary>=2.9",
 ]
 

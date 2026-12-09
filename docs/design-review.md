@@ -1,7 +1,7 @@
 # Design review: silent failures found and fixed
 
 This pipeline loads crypto, FX, spot gold and Thai gold prices every day: Airflow
-writes raw Parquet to MinIO, upserts it into Postgres staging, and dbt builds the marts
+writes raw data to MinIO, upserts it into Postgres staging, and dbt builds the marts
 behind a Metabase dashboard (see the [README](../README.md)). A review of it, and running
 it again after a stretch offline, turned up eleven problems. The worst three lose data
 silently: no test fails and no task errors while rows go missing. One of them had already
@@ -211,3 +211,6 @@ because a test that passes either way proves nothing.
 The raw layer is plain Parquet, which has no transactions: a run that fails halfway can
 leave one symbol's file rewritten and not the other's. Writing it as Delta Lake tables
 with `delta-rs` would add ACID writes, time travel and `MERGE` without needing Spark.
+
+*Update:* done. Each dataset is now a Delta table, and a run replaces all of its
+partitions in one commit; see "Delta Lake without Spark" in the README.

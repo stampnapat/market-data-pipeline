@@ -3,7 +3,7 @@
 [![CI](https://github.com/stampnapat/market-data-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/stampnapat/market-data-pipeline/actions/workflows/ci.yml)
 
 An end-to-end **batch data pipeline** that ingests Binance crypto candles, spot gold,
-USD/THB reference rates and Thai 96.5% gold prices every day, lands them as Parquet in an
+USD/THB reference rates and Thai 96.5% gold prices every day, lands them as Delta Lake tables in an
 S3-compatible lake, loads them into a Postgres warehouse and models them with dbt
 into a star schema and analytical marts for a Metabase dashboard.
 
@@ -28,8 +28,8 @@ flowchart LR
     end
 
     subgraph Lake["MinIO (raw / bronze)"]
-        R["Parquet<br/>dataset/symbol=X/date=Y/"]
-        Q["_quarantine/<br/>rejected rows + reason"]
+        R["Delta tables<br/>delta/dataset, partitioned by symbol, date"]
+        Q["delta/_quarantine/dataset<br/>rejected rows + reason"]
     end
 
     subgraph Warehouse["PostgreSQL warehouse"]
@@ -51,7 +51,7 @@ flowchart LR
 
 | Layer | Where | What |
 |---|---|---|
-| Raw (bronze) | MinIO `raw/` | Parquet, one file per `(symbol, date)`; rewritten on re-run |
+| Raw (bronze) | MinIO `raw/delta/` | Delta table per dataset, partitioned by `(symbol, date)`; a run replaces its partitions in one commit |
 | Staging | Postgres `staging` | Python-loaded tables (upsert on natural key) + dbt `stg_` views |
 | Intermediate | Postgres `intermediate` | hourly → daily OHLCV, last Thai gold announcement per day |
 | Marts (gold) | Postgres `marts` | star schema + analytical marts, the only schema Metabase can read |
@@ -145,7 +145,7 @@ src/ingestion/
   datasets.py             DatasetSpec: key, schema, staging DDL, row checks per dataset
   sources/                Source contract + Binance, Twelve Data, Frankfurter, Thai gold, registry
   validation.py           row rules, dedup, quarantine, failure threshold
-  storage/minio.py        partitioned Parquet writer (overwrite = idempotent)
+  storage/delta.py        Delta raw layer: atomic partition overwrite, versioned reads
   storage/postgres.py     generic upsert loader (one transaction per run)
 dbt/
   models/staging/         sources + stg_ views (rename, cast, derive)
@@ -220,7 +220,7 @@ What the first weeks of data show (early November 2026):
 
 | Where | Check | On failure |
 |---|---|---|
-| Ingestion | required fields, price > 0, low ≤ open/close ≤ high, volume ≥ 0, candle closed, sell ≥ buy | row goes to `raw/_quarantine/` with a reason |
+| Ingestion | required fields, price > 0, low ≤ open/close ≤ high, volume ≥ 0, candle closed, sell ≥ buy | row goes to the dataset's quarantine Delta table with a reason |
 | Ingestion | exact duplicates collapsed; conflicting duplicates on the key quarantined | |
 | Ingestion | > 5 % defective rows, or an unexpectedly empty batch | **task fails** (loud, not silent) |
 | Postgres | primary key on every staging table | upsert can't create duplicates |
@@ -241,17 +241,32 @@ Postgres is slower for scans, which doesn't matter at this volume.
 complexity for no benefit; the medallion layout and MERGE semantics carry over
 without it.
 
-**Idempotency at every layer.** Raw files are addressed by `(dataset, symbol,
-date)` and overwritten; staging upserts on the natural key inside one
+**Idempotency at every layer.** A run replaces its `(symbol, date)` partitions
+of the raw Delta table; staging upserts on the natural key inside one
 transaction; `fact_price` deletes and re-inserts its keys. Re-running a 90-day
 backfill left row counts unchanged and produced no duplicate keys.
 
-**Parquet without a table format.** MinIO holds plain Parquet, which has no ACID
-guarantees: a run that fails half-way can leave one symbol's file written and
-not the other. Accepted because the next run overwrites both and staging loads are
-transactional. Delta Lake or Iceberg would remove this gap (see future work).
+**Delta Lake without Spark.** The raw layer started as plain Parquet files, one per
+`(symbol, date)`, which have no transactions: a run that failed half-way could leave one
+symbol's file rewritten and not the other. It is now one Delta table per dataset, written
+with `delta-rs` (the `deltalake` Python package), so no JVM or Spark cluster is needed:
 
-**One file per symbol per day (small files).** 24 rows per file is the classic
+- A run replaces all of its partitions with **one** predicate overwrite (Databricks'
+  `replaceWhere`), so readers see either the whole run or none of it.
+- `load_to_staging` reads the **table version** that `ingest_to_raw` recorded (time
+  travel), so a retried load reads the same snapshot, and staging's `_source_file` keeps
+  `…/delta/<dataset>@v<N>` as lineage.
+- Backfills commit up to four runs to the same table at once. delta-rs creates each log
+  entry with a conditional PUT, which MinIO supports, so no DynamoDB lock is needed:
+  32 concurrent commits against the local MinIO lost none.
+
+Old versions keep their files until they are vacuumed. Four months of all sources take
+about 12 MB, so this is left manual
+(`DeltaTable(uri).vacuum(retention_hours=168, dry_run=False)`).
+`scripts/migrate_raw_to_delta.py` copied the old Parquet files in, which matters for
+latest-only Thai gold: those files were its only raw history.
+
+**One file per symbol per day (small files).** 24 rows per partition is the classic
 small-file problem, accepted because it makes "re-run one day" a single overwrite
 and lets backfill runs proceed in parallel without contention. Compaction would
 fix it at scale.
@@ -322,7 +337,7 @@ A later review found eleven more problems, three of which could lose data silent
   kept because they reuse the daily code path and stay idempotent per day.
 - **Streaming**: Redpanda + Binance WebSocket aggregated into 1-minute candles with
   windows and watermarks in the same warehouse.
-- **Delta Lake or Iceberg** on the lake for ACID writes, time travel and compaction.
+- Scheduled `OPTIMIZE` and `VACUUM` on the raw Delta tables, if they ever grow.
 - A first-party Thai gold source with history, replacing the third-party mirror.
 - Seed CI's Postgres with fixture data so dbt tests run against real values.
 - Alerting (Slack or email) on task failure and stale sources.
