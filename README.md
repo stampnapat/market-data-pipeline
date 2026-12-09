@@ -124,6 +124,10 @@ The straight segments in the Thai gold charts between 26 November and 9 December
 a real gap, not interpolated data: the source is latest-only, and runs that started late
 threw those days away before the fix described in
 [docs/design-review.md](docs/design-review.md#late-thai-gold-runs-threw-data-away).
+No daily return is reported across such a gap: `mart_daily_volatility` leaves the return
+NULL when two closes are more than `dim_asset.max_return_gap_days` apart (1 for daily
+series, 5 for business-day series, enough for a weekend plus a holiday). A 6% move over
+two weeks is not one day's move, and counting it as one would inflate the volatility.
 
 ### Local development
 
@@ -179,6 +183,7 @@ erDiagram
         text quote_currency
         text price_unit
         int observations_per_year "annualizes volatility"
+        int max_return_gap_days "widest gap a daily return may span"
     }
     dim_date {
         int date_key PK "YYYYMMDD"
@@ -316,6 +321,10 @@ A later review found eleven more problems, three of which could lose data silent
 - A completeness query using `GROUP BY` on existing rows reported zero gaps while a
   whole day was missing. Gaps can only be found by LEFT JOINing a full calendar;
   that check is now a dbt test.
+- The same gap, one step later: a close-to-close return taken over the previous *row*
+  turned 14 missing Thai gold days into a single "daily" return of 6.12%. Returns now
+  need the previous close to be within the asset's normal cadence, covered by a dbt
+  unit test.
 - The official MinIO images were withdrawn from Docker Hub; the stack uses a
   maintained Chainguard build.
 - `pip` installed a dbt-core release candidate in the image while local had 1.12.6,

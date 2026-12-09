@@ -11,7 +11,9 @@ with returns as (
         a.asset_code,
         f.price_date,
         f.close_price,
-        ln(f.close_price / lag(f.close_price) over w) as log_return
+        -- same rule as mart_daily_volatility: no return across a run of missing days
+        case when f.price_date - lag(f.price_date) over w <= a.max_return_gap_days
+            then ln(f.close_price / lag(f.close_price) over w) end as log_return
     from {{ ref('fact_price') }} f
     join {{ ref('dim_asset') }} a using (asset_id)
     window w as (partition by f.asset_id order by f.price_date)
