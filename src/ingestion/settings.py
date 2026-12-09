@@ -23,6 +23,23 @@ class MinioSettings:
             bucket=os.environ.get("MINIO_BUCKET", "raw"),
         )
 
+    @property
+    def base_uri(self) -> str:
+        return f"s3://{self.bucket}"
+
+    def delta_storage_options(self) -> dict[str, str]:
+        """object_store settings for delta-rs talking to MinIO."""
+        return {
+            "AWS_ENDPOINT_URL": f"http://{self.endpoint}",
+            "AWS_ACCESS_KEY_ID": self.access_key,
+            "AWS_SECRET_ACCESS_KEY": self.secret_key,
+            "AWS_REGION": "us-east-1",  # MinIO ignores it, but the S3 client wants one
+            "AWS_ALLOW_HTTP": "true",
+            # No locking option needed for concurrent commits (backfills write up to 4
+            # days of a DAG at once): delta-rs creates each log entry with a conditional
+            # PUT (If-None-Match), which MinIO supports, so a commit can't overwrite another
+        }
+
 
 @dataclass(frozen=True)
 class WarehouseSettings:

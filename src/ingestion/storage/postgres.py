@@ -1,4 +1,4 @@
-"""Load raw Parquet files from MinIO into Postgres staging with an idempotent upsert.
+"""Load raw rows (read from the Delta raw layer) into Postgres staging with an idempotent upsert.
 
 Generic over datasets: table name, DDL, columns and key come from the DatasetSpec.
 """
@@ -6,13 +6,11 @@ Generic over datasets: table name, DDL, columns and key come from the DatasetSpe
 from __future__ import annotations
 
 import logging
-from datetime import date
 
 import psycopg2
-import pyarrow.parquet as pq
+import pyarrow as pa
 from psycopg2.extensions import connection as Connection
 from psycopg2.extras import execute_values
-from pyarrow import fs
 
 from ingestion.datasets import DatasetSpec
 from ingestion.settings import WarehouseSettings
@@ -60,28 +58,19 @@ def connect(settings: WarehouseSettings) -> Connection:
     )
 
 
-def list_day_files(filesystem: fs.FileSystem, bucket: str, dataset: str, day: date) -> list[str]:
-    """Find every symbol's Parquet file for one day: <bucket>/<dataset>/symbol=*/date=<day>/."""
-    symbol_dirs = filesystem.get_file_info(fs.FileSelector(f"{bucket}/{dataset}"))
-    candidates = [f"{d.path}/date={day.isoformat()}/data.parquet" for d in symbol_dirs]
-    return [p for p in candidates if filesystem.get_file_info(p).type == fs.FileType.File]
+def load_table(conn: Connection, table: pa.Table | None, source: str, spec: DatasetSpec) -> int:
+    """Upsert every row of `table` in ONE transaction. Returns the row count.
 
-
-def load_files(
-    conn: Connection, filesystem: fs.FileSystem, paths: list[str], spec: DatasetSpec
-) -> int:
-    """Upsert all rows from the given Parquet files in ONE transaction. Returns row count."""
+    `source` is stored in _source_file for lineage (the Delta table and version read).
+    Extra columns in `table`, such as the `date` partition column, are ignored. With no
+    table (an allowed empty day) it still creates the staging table if it is missing.
+    """
     columns = staging_columns(spec)
-    sql = upsert_sql(spec)
-    total = 0
+    records = table.to_pylist() if table is not None else []
+    rows = [tuple(r[c] for c in columns[:-1]) + (source,) for r in records]
     with conn, conn.cursor() as cur:  # `with conn` = commit on success, rollback on error
         cur.execute(spec.staging_ddl)
-        for path in paths:
-            table = pq.read_table(path, filesystem=filesystem)
-            rows = [
-                tuple(r[c] for c in columns[:-1]) + (f"s3://{path}",) for r in table.to_pylist()
-            ]
-            execute_values(cur, sql, rows)
-            log.info("Upserted %d rows from s3://%s into %s", len(rows), path, spec.staging_table)
-            total += len(rows)
-    return total
+        if rows:
+            execute_values(cur, upsert_sql(spec), rows)
+    log.info("Upserted %d rows from %s into %s", len(rows), source, spec.staging_table)
+    return len(rows)
