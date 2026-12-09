@@ -25,3 +25,6 @@ dbt/logs/
 
 # dbt per-user anonymous id
 dbt/.user.yml
+
+# Course materials: copyrighted, large, local only
+docs/course/
