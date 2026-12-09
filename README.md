@@ -297,6 +297,11 @@ via environment variables. Ingestion and dbt use `loader`; Metabase uses
   Testing the gold marts with a synthetic 90-day backfill showed only 3 of 65 days
   reaching the fact table: old-dated backfills were silently skipped. It now selects
   by *load time* (`loaded_at`), and the same test passes all 65 days.
+- That `loaded_at` watermark still had a gap: Postgres `now()` is the time the load
+  transaction *started*, and MVCC hides rows until they commit. A load that started before
+  a dbt build and committed after it carried a timestamp older than the watermark, so an
+  old-dated row was skipped for good (reproduced by back-dating one row). The watermark
+  now has a 1-hour overlap; re-processing it is harmless because the fact is delete + insert.
 
 ## Future work
 

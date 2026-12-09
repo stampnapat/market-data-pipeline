@@ -45,7 +45,7 @@ Adding a source means four things: write the Source class with its spec (put the
 **Idempotency is a core invariant. Preserve it in every change:**
 - Raw: `raw/<dataset>/symbol=<X>/date=<D>/data.parquet` is overwritten on re-run. Rejects go to `raw/_quarantine/<dataset>/date=<D>/rejects.parquet` with `_reject_reason`.
 - Staging: `INSERT ... ON CONFLICT (key) DO UPDATE` on the spec's key. Staging tables also carry `_ingested_at`, `_source_file` and `_loaded_at`.
-- `fact_price`: incremental delete+insert on `(asset_id, date_key)`. It selects its batch by **`loaded_at`** (rows loaded since the last build) plus a `fact_lookback_days` lookback, not by price date. Selecting by price date silently dropped backfilled days.
+- `fact_price`: incremental delete+insert on `(asset_id, date_key)`. It selects its batch by **`loaded_at`** (rows loaded since the last build) minus a `fact_loaded_at_overlap` (because `now()` is transaction start time, so late commits carry older timestamps), plus a `fact_lookback_days` lookback, not by price date. Selecting by price date silently dropped backfilled days.
 
 **Validation rules.** Rows that fail a check are quarantined, not dropped. Exact duplicates are collapsed. Conflicting duplicates on the key are all quarantined. The task fails if more than 5% of rows are defects (`candle_not_closed` doesn't count as a defect) or if the batch is empty when `allow_empty` is False.
 

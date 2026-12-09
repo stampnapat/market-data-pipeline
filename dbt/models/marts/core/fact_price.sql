@@ -33,6 +33,12 @@ from {{ ref('int_prices__daily_unioned') }} u
 join {{ ref('dim_asset') }} a on a.asset_code = u.asset_code
 join {{ ref('dim_date') }}  d on d.date_day = u.price_date
 {% if is_incremental() %}
-where u.loaded_at > (select max(loaded_at) from {{ this }})
+-- The loaded_at watermark gets an overlap: staging stamps _loaded_at with now(), which in
+-- Postgres is the START of the load transaction. A load that started before the previous
+-- build but committed after it has an older loaded_at than the watermark and would be
+-- skipped forever (MVCC hid it from that build). Re-processing the overlap is harmless
+-- because rows are replaced by delete + insert. It must exceed the longest load
+-- transaction, which the ingestion tasks' 10-minute execution_timeout bounds.
+where u.loaded_at > (select max(loaded_at) from {{ this }}) - interval '{{ var("fact_loaded_at_overlap") }}'
    or u.price_date >= (select max(price_date) - {{ var('fact_lookback_days') }} from {{ this }})
 {% endif %}
