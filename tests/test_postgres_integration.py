@@ -98,3 +98,21 @@ def test_a_corrected_value_replaces_the_old_one(conn, tmp_path):
     local, paths = write_day(tmp_path, {"AAA": "1.75"})  # source corrected the price
     load_files(conn, local, paths, SPEC)
     assert rows(conn)["AAA"][0] == Decimal("1.75")
+
+
+def test_reloading_unchanged_data_keeps_loaded_at(conn, tmp_path):
+    """_loaded_at only moves when a value changes, so dbt skips unchanged re-runs."""
+    from ingestion.storage.postgres import load_files
+
+    local, paths = write_day(tmp_path, {"AAA": "1.5", "BBB": "2.5"})
+    load_files(conn, local, paths, SPEC)
+    first = rows(conn)
+
+    load_files(conn, local, paths, SPEC)  # identical re-run
+    assert rows(conn) == first
+
+    local, paths = write_day(tmp_path, {"AAA": "1.5", "BBB": "2.75"})  # only BBB changed
+    load_files(conn, local, paths, SPEC)
+    after = rows(conn)
+    assert after["AAA"] == first["AAA"]
+    assert after["BBB"][0] == Decimal("2.75") and after["BBB"][1] > first["BBB"][1]
