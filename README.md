@@ -262,8 +262,9 @@ needed a source class and a YAML entry, and no new DAG code.
 
 **Interval timetable.** The run for day D starts after D ends, with
 `data_interval_start/end` = D 00:00 to D+1 00:00 UTC, so a day is only fetched
-once all its candles are closed. Manual triggers on interval timetables cover the
-previous complete day; we use `airflow backfill create` for history.
+once all its candles are closed. In Airflow 3 a manual trigger has no data interval,
+so the task falls back to the previous complete UTC day (`ingestion.windows`); we use
+`airflow backfill create` for history.
 
 **Asset-triggered dbt.** `dbt_transform` runs when any ingestion DAG reports new
 rows instead of at a guessed time. OR rather than AND, so a failing Thai gold
@@ -304,6 +305,10 @@ via environment variables. Ingestion and dbt use `loader`; Metabase uses
   a dbt build and committed after it carried a timestamp older than the watermark, so an
   old-dated row was skipped for good (reproduced by back-dating one row). The watermark
   now has a 1-hour overlap; re-processing it is harmless because the fact is delete + insert.
+- The README promised that a manual trigger fetches the previous complete day, but in
+  Airflow 3 a manually triggered run has no logical date and so no data interval: every
+  ingestion task died with `KeyError: 'data_interval_start'`. Found by pressing Trigger;
+  the fallback is now explicit and unit-tested.
 
 ## Future work
 

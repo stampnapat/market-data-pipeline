@@ -42,8 +42,15 @@ def build_ingestion_dag(source_name: str, source_type: str) -> None:
             from ingestion.sources.registry import load_sources
             from ingestion.storage.minio import make_filesystem, write_quarantine, write_raw
             from ingestion.validation import validate_records
+            from ingestion.windows import resolve_window
 
-            start, end = context["data_interval_start"], context["data_interval_end"]
+            # Manual runs have no data interval in Airflow 3: resolve_window falls back
+            # to the previous complete UTC day
+            start, end = resolve_window(
+                context.get("data_interval_start"),
+                context.get("data_interval_end"),
+                now=datetime.now(UTC),
+            )
             source = load_sources(CONFIG_PATH)[source_name]
             records = source.fetch(start, end)
             result = validate_records(records, source.spec, now=datetime.now(UTC))
