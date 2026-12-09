@@ -68,14 +68,17 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install package with dbt
-        run: pip install -e ".[dbt]"
+      - name: Install package with dbt and test tools
+        run: pip install -e ".[dbt,dev]"
       # Same script Docker runs on first start: databases, layer schemas, roles
       - name: Initialise warehouse (schemas + least-privilege roles)
         env:
           PGHOST: localhost
           PGPASSWORD: ci_postgres
         run: bash infra/postgres/init.sh
+      # Loader against real Postgres: idempotent reloads, corrections, change detection
+      - name: Integration tests (loader -> Postgres)
+        run: pytest -m integration -v
       - name: Create empty staging tables from DatasetSpecs
         run: python scripts/create_staging_tables.py
       - name: dbt compile
