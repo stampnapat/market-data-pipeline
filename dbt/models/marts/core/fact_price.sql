@@ -2,9 +2,15 @@
     config(
         materialized='incremental',
         unique_key=['asset_id', 'date_key'],
-        on_schema_change='fail'
+        on_schema_change='fail',
+        post_hook=[
+            "{{ ensure_unique_index(this, ['asset_id', 'date_key']) }}"
+        ]
     )
 }}
+-- The unique index makes the database itself enforce the grain (dbt tests only report
+-- after the fact) and serves the incremental delete on the same key. See
+-- macros/ensure_unique_index.sql for why this isn't the `indexes` config.
 
 -- Daily price fact. Grain: one row per asset per day.
 -- The normalised rows come from int_prices__daily_unioned; this model adds the
