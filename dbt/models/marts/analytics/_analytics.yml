@@ -67,3 +67,30 @@ models:
                 expression: "premium_pct between -5 and 10"
               config:
                 severity: warn
+
+unit_tests:
+  - name: daily_return_is_null_across_a_missing_stretch
+    description: >
+      A return is only reported between observations at most max_return_gap_days apart:
+      a weekend for a business-day series is fine, a 12-day hole in a daily series is not
+      (missing days are not one day's move).
+    model: mart_daily_volatility
+    given:
+      - input: ref('dim_asset')
+        rows:
+          - {asset_id: 3, asset_code: XAU, asset_class: precious_metal, observations_per_year: 252, max_return_gap_days: 5}
+          - {asset_id: 4, asset_code: TH_GOLD_BAR_965, asset_class: precious_metal, observations_per_year: 365, max_return_gap_days: 1}
+      - input: ref('fact_price')
+        rows:
+          - {asset_id: 3, price_date: 2026-11-20, open_price: 100, high_price: 100, low_price: 100, close_price: 100}
+          - {asset_id: 3, price_date: 2026-11-23, open_price: 102, high_price: 102, low_price: 102, close_price: 102}
+          - {asset_id: 4, price_date: 2026-11-08, open_price: 100, high_price: 100, low_price: 100, close_price: 100}
+          - {asset_id: 4, price_date: 2026-11-09, open_price: 101, high_price: 101, low_price: 101, close_price: 101}
+          - {asset_id: 4, price_date: 2026-11-21, open_price: 107, high_price: 107, low_price: 107, close_price: 107}
+    expect:
+      rows:
+        - {asset_id: 3, price_date: 2026-11-20, daily_return_pct: null}
+        - {asset_id: 3, price_date: 2026-11-23, daily_return_pct: '2.0000'}
+        - {asset_id: 4, price_date: 2026-11-08, daily_return_pct: null}
+        - {asset_id: 4, price_date: 2026-11-09, daily_return_pct: '1.0000'}
+        - {asset_id: 4, price_date: 2026-11-21, daily_return_pct: null}

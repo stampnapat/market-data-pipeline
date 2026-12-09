@@ -37,3 +37,4 @@ seeds:
       +column_types:
         asset_id: integer
         observations_per_year: integer
+        max_return_gap_days: integer

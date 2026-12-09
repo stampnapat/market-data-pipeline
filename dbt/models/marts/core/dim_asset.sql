@@ -7,5 +7,6 @@ select
     quote_currency,
     price_unit,
     source_system,
-    observations_per_year  -- price observations per year, for annualizing volatility
+    observations_per_year, -- price observations per year, for annualizing volatility
+    max_return_gap_days    -- widest gap a close-to-close return may span (1 daily, 5 business-day)
 from {{ ref('asset_reference') }}

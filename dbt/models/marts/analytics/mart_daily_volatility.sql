@@ -1,7 +1,11 @@
 -- Daily returns and volatility per asset.
---   daily_return_pct   : close-to-close change vs the previous observation
+--   daily_return_pct   : close-to-close change vs the previous observation, NULL when
+--                        the two are more than dim_asset.max_return_gap_days apart
+--                        (a weekend for business-day series is fine; a run of missing
+--                        days is not one day's move, so it gets no return)
 --   intraday_range_pct : (high - low) / open, how far price swung within the day
---   volatility_30_pct  : standard deviation of daily log returns over 30 observations
+--   volatility_30_pct  : standard deviation of daily log returns over 30 observations,
+--                        NULL unless all 30 have a return
 --   annualized_vol_pct : volatility_30 * sqrt(dim_asset.observations_per_year)
 --                        (365 for calendar-day series, 252 for business-day series)
 with prices as (
@@ -10,21 +14,26 @@ with prices as (
         a.asset_code,
         a.asset_class,
         a.observations_per_year,
+        a.max_return_gap_days,
         f.price_date,
         f.open_price,
         f.high_price,
         f.low_price,
         f.close_price,
-        lag(f.close_price) over (partition by f.asset_id order by f.price_date) as prev_close
+        lag(f.close_price) over w as prev_close,
+        f.price_date - lag(f.price_date) over w as days_since_prev
     from {{ ref('fact_price') }} f
     join {{ ref('dim_asset') }} a using (asset_id)
+    window w as (partition by f.asset_id order by f.price_date)
 ),
 
 returns as (
     select
         *,
-        close_price / prev_close - 1   as daily_return,
-        ln(close_price / prev_close)   as log_return
+        case when days_since_prev <= max_return_gap_days
+            then close_price / prev_close - 1 end  as daily_return,
+        case when days_since_prev <= max_return_gap_days
+            then ln(close_price / prev_close) end  as log_return
     from prices
 ),
 
