@@ -142,3 +142,57 @@ def test_quarantine_day_is_replaced_and_cleared_by_a_clean_rerun(candles, tmp_pa
 def test_clean_run_without_a_quarantine_table_writes_nothing(tmp_path):
     assert write_quarantine([], CANDLE_SPEC, DATASET, DAY, str(tmp_path)) == 0
     assert not any(tmp_path.iterdir())
+
+
+def test_read_raw_reads_only_the_batch_partitions_of_a_shared_version(candles, tmp_path):
+    # one commit holds two days; a batch naming one of them must not get the other
+    both = write_raw(candles + shifted(candles, 1), CANDLE_SPEC, DATASET, str(tmp_path))
+    day_one = RawBatch(both.uri, both.version, [("BTCUSDT", DAY.isoformat())])
+    assert set(read_raw(day_one)["date"].to_pylist()) == {DAY}
+
+
+def test_a_run_records_its_own_commit_even_if_another_lands_right_after(
+    candles, tmp_path, monkeypatch
+):
+    """Lineage must name this run's commit, not whatever version the table reached next."""
+    import ingestion.storage.delta as delta
+
+    real_write = delta.write_deltalake
+
+    def write_then_someone_else_commits(uri, table, **kwargs):
+        real_write(uri, table, **kwargs)
+        monkeypatch.setattr(delta, "write_deltalake", real_write)  # only once
+        real_write(
+            uri,
+            delta._to_table(shifted(candles, 5), CANDLE_SPEC, delta_schema(CANDLE_SPEC)),
+            mode="append",
+            partition_by=delta.PARTITION_COLUMNS,
+        )
+
+    write_raw(candles, CANDLE_SPEC, DATASET, str(tmp_path))  # v0
+    monkeypatch.setattr(delta, "write_deltalake", write_then_someone_else_commits)
+    batch = write_raw(shifted(candles, 1), CANDLE_SPEC, DATASET, str(tmp_path))  # v1, then v2
+
+    assert batch.version == 1
+
+
+def test_a_latest_only_dataset_keeps_earlier_announcements_of_the_day(tmp_path):
+    from datetime import UTC, datetime
+
+    from ingestion.sources.thai_gold import THAI_GOLD_SPEC
+
+    def announcement(hour: int, price: str) -> dict:
+        from decimal import Decimal
+
+        return {
+            "symbol": "TH_GOLD_BAR_965",
+            "announced_at": datetime(2026, 11, 5, hour, tzinfo=UTC),
+            "announcement_no": hour,
+            "buy_price": Decimal(price),
+            "sell_price": Decimal(price) + 100,
+        }
+
+    write_raw([announcement(2, "65000")], THAI_GOLD_SPEC, "thai_gold", str(tmp_path))
+    batch = write_raw([announcement(9, "65250")], THAI_GOLD_SPEC, "thai_gold", str(tmp_path))
+    hours = sorted(t.hour for t in read_raw(batch)["announced_at"].to_pylist())
+    assert hours == [2, 9]  # a later run of the same day must not erase #1
