@@ -39,6 +39,7 @@ PRODUCTS = {"gold_bar": "TH_GOLD_BAR_965", "gold": "TH_GOLD_ORNAMENT_965"}
 
 THAI_GOLD_SPEC = DatasetSpec(
     key_fields=("symbol", "announced_at"),
+    latest_only=True,
     partition_field="announced_at",
     arrow_schema=pa.schema(
         [
