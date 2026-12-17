@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -22,11 +21,16 @@ class DataQualityError(Exception):
     """Raised when a batch is too broken to load at all."""
 
 
+MAX_REJECT_RATIO = 0.05
+
+
 @dataclass
 class ValidationResult:
     valid: list[Record] = field(default_factory=list)
     # Same records plus a "_reject_reason" key explaining why they were rejected
     quarantined: list[Record] = field(default_factory=list)
+    # Defects over distinct records, excluding NOT_A_DEFECT rows
+    defect_ratio: float = 0.0
 
 
 def check_candle(record: Record, now: datetime) -> str | None:
@@ -81,72 +85,64 @@ def check_thai_gold(record: Record, now: datetime) -> str | None:
     return None
 
 
-def validate_records(
-    records: list[Record], spec: DatasetSpec, now: datetime, max_reject_ratio: float = 0.05
-) -> ValidationResult:
-    """Validate any dataset using the rules and key described by its DatasetSpec."""
-    return _validate(records, spec.check, spec.key_fields, now, max_reject_ratio, spec.allow_empty)
+def validate_records(records: list[Record], spec: DatasetSpec, now: datetime) -> ValidationResult:
+    """Split records into valid and quarantined by the spec's row check and key.
 
+    - exact duplicate rows    -> keep one copy
+    - same key, other values  -> quarantine every copy, broken or not: the source
+                                 contradicted itself, so no copy is trustworthy
+    - otherwise               -> the row check decides
 
-def validate_candles(
-    records: list[Record], now: datetime, max_reject_ratio: float = 0.05
-) -> ValidationResult:
-    """Shortcut for Binance candles, keyed on (symbol, open_time)."""
-    return _validate(records, check_candle, ("symbol", "open_time"), now, max_reject_ratio, False)
-
-
-def _validate(
-    records: list[Record],
-    check: Callable[[Record, datetime], str | None],
-    key_fields: tuple[str, ...],
-    now: datetime,
-    max_reject_ratio: float,
-    allow_empty: bool,
-) -> ValidationResult:
-    """Apply row rules, then resolve duplicates on the natural key.
-
-    - exact duplicate rows   -> keep one copy
-    - same key, other values -> quarantine all copies (we can't tell which is right)
-    Raises DataQualityError if the batch is unexpectedly empty or too many rows are defective.
+    Never raises on the defect ratio, so the caller can write the quarantine before
+    rejecting the batch with reject_if_too_defective. Raises DataQualityError only for
+    an empty batch the spec doesn't allow.
     """
     if not records:
-        if allow_empty:
+        if spec.allow_empty:
             log.info("No records in this window (normal for this dataset)")
             return ValidationResult()
         raise DataQualityError("Source returned no records")
 
-    result = ValidationResult()
-    rows_by_key: dict[tuple, list[Record]] = defaultdict(list)
-
+    rows_by_key: dict[tuple, dict[tuple, Record]] = defaultdict(dict)
     for record in records:
-        reason = check(record, now)
+        key = tuple(record[f] for f in spec.key_fields)
+        rows_by_key[key][tuple(sorted(record.items()))] = record
+
+    result = ValidationResult()
+    for distinct in rows_by_key.values():
+        if len(distinct) > 1:
+            result.quarantined.extend(
+                {**r, "_reject_reason": "conflicting_duplicate"} for r in distinct.values()
+            )
+            continue
+        (record,) = distinct.values()
+        reason = spec.check(record, now)
         if reason:
             result.quarantined.append({**record, "_reject_reason": reason})
         else:
-            rows_by_key[tuple(record[f] for f in key_fields)].append(record)
+            result.valid.append(record)
 
-    for rows in rows_by_key.values():
-        distinct = list({tuple(sorted(r.items())): r for r in rows}.values())
-        if len(distinct) == 1:
-            result.valid.append(distinct[0])
-        else:
-            result.quarantined.extend(
-                {**r, "_reject_reason": "conflicting_duplicate"} for r in distinct
-            )
-
-    defects = [r for r in result.quarantined if r["_reject_reason"] not in NOT_A_DEFECT]
-    defect_ratio = len(defects) / len(records)
+    not_ready = sum(r["_reject_reason"] in NOT_A_DEFECT for r in result.quarantined)
+    counted = len(result.valid) + len(result.quarantined) - not_ready
+    defects = len(result.quarantined) - not_ready
+    result.defect_ratio = defects / counted if counted else 0.0
     log.info(
         "Validated %d records: %d valid, %d quarantined (%d defects = %.1f%%)",
         len(records),
         len(result.valid),
         len(result.quarantined),
-        len(defects),
-        defect_ratio * 100,
+        defects,
+        result.defect_ratio * 100,
     )
-    if defect_ratio > max_reject_ratio:
-        raise DataQualityError(
-            f"{defect_ratio:.1%} of records are defective (limit {max_reject_ratio:.0%}); "
-            "refusing to load this batch"
-        )
     return result
+
+
+def reject_if_too_defective(
+    result: ValidationResult, max_reject_ratio: float = MAX_REJECT_RATIO
+) -> None:
+    """Fail the batch when more than max_reject_ratio of its distinct rows are defects."""
+    if result.defect_ratio > max_reject_ratio:
+        raise DataQualityError(
+            f"{result.defect_ratio:.1%} of records are defective (limit {max_reject_ratio:.0%}); "
+            "refusing to load this batch (its rejects are in quarantine)"
+        )

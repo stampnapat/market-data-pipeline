@@ -1,8 +1,8 @@
 """One daily ingestion DAG per entry in config/sources.yml (DAG factory).
 
-Each DAG: API -> validate -> MinIO raw (Parquet) -> Postgres staging, for exactly one
-UTC day (its data interval). Re-running a day overwrites the same raw files and
-upserts the same rows, so it is idempotent. Adding a source to the YAML adds a DAG.
+Each DAG: API -> validate -> raw Delta table on MinIO -> Postgres staging, for exactly
+one UTC day (its data interval). Re-running a day replaces the same raw partitions in
+one commit and upserts the same rows, so it is idempotent. Adding a source to the YAML adds a DAG.
 A successful staging load emits the asset `ingested.<source>`, which schedules dbt.
 """
 
@@ -38,10 +38,9 @@ def build_ingestion_dag(source_name: str, source_type: str) -> None:
         def ingest_to_raw(**context) -> dict | None:
             """Fetch one day, validate it, write it (+ quarantine) to the Delta raw layer."""
             # Imports live inside tasks so the dag-processor can parse this file quickly
+            from ingestion.pipeline import ingest_window
             from ingestion.settings import MinioSettings
             from ingestion.sources.registry import load_sources
-            from ingestion.storage.delta import write_quarantine, write_raw
-            from ingestion.validation import validate_records
             from ingestion.windows import resolve_window
 
             # Manual runs have no data interval in Airflow 3: resolve_window falls back
@@ -52,24 +51,17 @@ def build_ingestion_dag(source_name: str, source_type: str) -> None:
                 now=datetime.now(UTC),
             )
             source = load_sources(CONFIG_PATH)[source_name]
-            records = source.fetch(start, end)
-            result = validate_records(records, source.spec, now=datetime.now(UTC))
-
             settings = MinioSettings.from_env()
-            options = settings.delta_storage_options()
-            batch = write_raw(result.valid, source.spec, source_name, settings.base_uri, options)
-            write_quarantine(
-                result.quarantined,
-                source.spec,
-                source_name,
-                start.date(),
+            batch = ingest_window(
+                source,
+                start,
+                end,
                 settings.base_uri,
-                options,
+                settings.delta_storage_options(),
+                now=datetime.now(UTC),
             )
-            # Small dict (table URI, version, partitions) -> fine to pass via XCom
             return batch.to_xcom() if batch else None
 
-        # On success, mark "ingested.<source>" as updated -> triggers the dbt DAG
         @task(outlets=[ingested_asset(source_name)])
         def load_to_staging(batch: dict | None) -> int:
             """Upsert the run's raw partitions into the source's staging table."""
