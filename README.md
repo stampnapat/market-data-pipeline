@@ -236,8 +236,8 @@ What the first weeks of data show (early November 2026):
 | Where | Check | On failure |
 |---|---|---|
 | Ingestion | required fields, price > 0, low ≤ open/close ≤ high, volume ≥ 0, candle closed, sell ≥ buy | row goes to the dataset's quarantine Delta table with a reason |
-| Ingestion | exact duplicates collapsed; conflicting duplicates on the key quarantined | |
-| Ingestion | > 5 % defective rows, or an unexpectedly empty batch | **task fails** (loud, not silent) |
+| Ingestion | exact duplicates collapsed; conflicting duplicates on the key quarantined, every copy, even one that fails a row check | |
+| Ingestion | > 5 % of distinct rows defective, or an unexpectedly empty batch | **task fails** (loud, not silent), after the rejects are written to quarantine, so a failed day still shows why |
 | Postgres | primary key on every staging table | upsert can't create duplicates |
 | dbt | unique / not_null / accepted_values / relationships on keys and FKs | `dbt build` stops downstream models |
 | dbt | composite-key uniqueness, `positive`, OHLC consistency, FX never on weekends | |
