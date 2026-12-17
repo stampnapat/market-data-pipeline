@@ -69,7 +69,7 @@ class FrankfurterSource(Source):
             timeout=10,
         )
         response.raise_for_status()
-        payload = response.json(parse_float=Decimal)  # parse JSON numbers as exact Decimals
+        payload = response.json(parse_float=Decimal)
 
         records: list[Record] = []
         for day_str, rates in payload.get("rates", {}).items():

@@ -66,7 +66,7 @@ flowchart LR
 | [Twelve Data](https://twelvedata.com/docs/market-data/time-series) `/time_series` | XAU/USD spot gold | business days | free API key in `.env`, 8 requests/min; key sent in a header; flat weekend bars dropped in dbt |
 
 Current volumes: 90+ days of hourly candles and of daily gold and FX, Thai gold
-accumulating daily since 2026-11-05.
+captured on 14 of the 43 days from 2026-11-05 to 2026-12-17 (see the gaps below).
 
 ## Quick start
 
@@ -129,10 +129,12 @@ exist, so the premium compares each Thai price with the latest spot and FX close
 *before* its date (at most 4 days old): Friday's for a Saturday, Sunday or Monday.
 Using the same day's close would let the premium see moves the dealers couldn't have.
 
-The straight segments in the Thai gold charts between 26 November and 9 December are
-a real gap, not interpolated data: the source is latest-only, and runs that started late
-threw those days away before the fix described in
-[docs/design-review.md](docs/design-review.md#late-thai-gold-runs-threw-data-away).
+The straight segments in the Thai gold charts are real gaps, not interpolated data:
+10–20 November, 23–24 November, 26 November–8 December and 10–12 December. The source
+is latest-only, so a day is lost whenever no run reaches it that day: runs that started
+late threw days away before the fix described in
+[docs/design-review.md](docs/design-review.md#late-thai-gold-runs-threw-data-away), and
+on the other days the stack wasn't running.
 No daily return is reported across such a gap. The marts count the *expected* closes
 missing between two observations (calendar days for crypto and Thai gold, weekdays for
 spot gold and FX, via the `missed_days` macro) and leave the return NULL when more than
@@ -349,7 +351,7 @@ A later review found eleven more problems, three of which could lose data silent
   whole day was missing. Gaps can only be found by LEFT JOINing a full calendar;
   that check is now a dbt test.
 - The same gap, one step later: a close-to-close return taken over the previous *row*
-  turned 14 missing Thai gold days into a single "daily" return of 6.12%. Returns now
+  turned 13 missing Thai gold days into a single "daily" return of 6.12%. Returns now
   need the previous close to be within the asset's normal cadence, covered by a dbt
   unit test.
 - The official MinIO images were withdrawn from Docker Hub; the stack uses a

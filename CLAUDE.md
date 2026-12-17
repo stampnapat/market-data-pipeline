@@ -17,9 +17,11 @@ set -a; source .env; set +a
 
 pytest                                   # unit tests: no network, MinIO or Postgres
 pytest tests/test_frankfurter.py::test_name   # single test
+pytest -m integration                    # Postgres integration tests (need .env + running Postgres)
 ruff check . && ruff format --check .    # CI runs both; line length 100
 cd dbt && dbt build --profiles-dir .     # needs local Postgres from docker compose
 dbt build --profiles-dir . --select fact_price+   # one model and its downstream
+dbt test --profiles-dir . --select test_type:unit  # dbt unit tests (mart gap rules)
 ```
 
 Stack and backfills:
@@ -28,9 +30,15 @@ Stack and backfills:
 docker compose up -d && docker compose ps
 docker compose exec airflow-scheduler airflow backfill create \
   --dag-id binance_klines --from-date 2026-08-07 --to-date 2026-11-04
+# a missed or failed day (catchup=False never fills it by itself):
+docker compose exec airflow-scheduler airflow backfill create \
+  --dag-id binance_klines --from-date 2026-12-10 --to-date 2026-12-11 --reprocess-behavior failed
+docker compose exec airflow-scheduler airflow dags list-import-errors
 ```
 
-CI (`.github/workflows/ci.yml`) runs ruff and pytest, then on a fresh Postgres it runs `infra/postgres/init.sh` and `scripts/create_staging_tables.py` (empty staging tables built from each DatasetSpec's DDL), followed by `dbt build`. CI's dbt tests therefore run against empty tables.
+`./dags`, `./src` and `./dbt` are mounted into the Airflow containers, so the running stack executes whatever branch is checked out.
+
+CI (`.github/workflows/ci.yml`) has three jobs: ruff + pytest; DAG parsing (`tests/test_dags.py` under Airflow 3.3.2 installed with the image's constraints; skipped locally without Airflow); and, on a fresh Postgres, `infra/postgres/init.sh`, `scripts/create_staging_tables.py` (empty staging tables from each DatasetSpec's DDL), the integration tests, then `dbt build`. CI's dbt data tests therefore run against empty tables; the dbt unit tests are what exercise the mart logic there.
 
 ## Architecture
 
@@ -49,7 +57,9 @@ Adding a source means four things: write the Source class with its spec (put the
 
 **Validation rules.** `ingestion.pipeline.ingest_window` is the whole ingest task (the DAG only resolves the window and passes XCom), so it is unit-tested. Records are grouped by key first: a key with conflicting copies is quarantined whole, even when one copy fails a row check; otherwise the row check decides. Exact duplicates are collapsed. Quarantine is written *before* `reject_if_too_defective`, which fails the task when more than 5% of distinct rows are defects (`candle_not_closed` doesn't count). For a 1-row-a-day source one bad row is 100%, so the day fails but its reject is kept. An empty batch fails when `allow_empty` is False.
 
-**dbt.** Layers map directly to schemas (`staging`, `intermediate`, `marts`) through `macros/generate_schema_name.sql`, which drops dbt's `<target>_<custom>` prefixing. Staging and intermediate are views; marts are tables. `fact_price` grain is one row per asset per day. Custom generic tests (`positive`, `expression_is_true`, `unique_combination_of_columns`) live in `dbt/tests/generic/`, so the project needs no dbt packages. In Docker, dbt runs from a separate venv (`/opt/dbt-venv`) because its pins conflict with Airflow's. When bumping versions, keep `pyproject.toml` `[dbt]` and `docker/airflow/Dockerfile` pinned identically.
+**dbt.** Layers map directly to schemas (`staging`, `intermediate`, `marts`) through `macros/generate_schema_name.sql`, which drops dbt's `<target>_<custom>` prefixing. Staging and intermediate are views; marts are tables. `fact_price` grain is one row per asset per day. Custom generic tests (`positive`, `expression_is_true`, `unique_combination_of_columns`) live in `dbt/tests/generic/`, so the project needs no dbt packages.
+
+**Gaps in the marts.** A return, moving-average window or correlation pair never spans missing data. The `missed_days` macro counts expected closes absent between two observations (calendar days if `dim_asset.trades_on_weekends`, else weekdays), and the marts return NULL when it exceeds `dim_asset.max_missed_days` (0 for daily series, 1 for XAU, 2 for FX holidays). Compute `lag(price_date)` in one CTE and call the macro in the next: Postgres rejects a window function inside its `generate_series` ("window functions are not allowed in functions in FROM"). The Thai premium uses the previous spot/FX close, not the same day's (no look-ahead). Crypto days are bucketed with an explicit `at time zone 'UTC'`. In Docker, dbt runs from a separate venv (`/opt/dbt-venv`) because its pins conflict with Airflow's. When bumping versions, keep `pyproject.toml` `[dbt]` and `docker/airflow/Dockerfile` pinned identically.
 
 ## Conventions
 
@@ -58,7 +68,13 @@ Adding a source means four things: write the Source class with its spec (put the
 - Credentials come only from env vars (`src/ingestion/settings.py`). Defaults point at `localhost`; containers override them with service names (`postgres`, `minio:9000`). The Twelve Data key goes in the `Authorization` header, never in URL params, because the URL leaks into logs. A test asserts this.
 - Roles: ingestion and dbt connect as `loader`; Metabase connects as `metabase_reader`, which has `SELECT` on `marts` only (`infra/postgres/init.sh`). Anything the dashboard needs must therefore be in `marts`.
 - Source quirks handled in code: Frankfurter snaps non-business days to the previous Friday, so dates outside the window are filtered out. Twelve Data returns HTTP 400 "No data is available" for empty windows, which is treated as empty. Thai gold has latest-only data and can't be backfilled. Weekend spot gold bars are dropped in dbt.
-- `dags/hello_pipeline.py` is a tutorial DAG and isn't part of the pipeline.
+- Secrets in `.env` are required by compose (`${VAR:?}`): an empty `AIRFLOW_JWT_SECRET` makes every task fail.
+
+## Known limitations
+
+- An allowed-empty re-run (or one whose rows are all quarantined) writes nothing, so it does not clear a day that earlier runs loaded. Not fixed because for latest-only Thai gold an empty late run must not wipe the day.
+- The first concurrent writes to a brand-new Delta table can fail with `CommitFailedError` (metadata race); Airflow's retries absorb it.
+- Thai gold has no history: a day on which no run reaches the mirror is lost for good.
 
 ## Course materials
 

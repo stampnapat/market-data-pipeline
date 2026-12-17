@@ -3,7 +3,7 @@ version: 2
 sources:
   - name: ingested
     description: >
-      Tables loaded by the Python ingestion DAGs (MinIO raw Parquet -> Postgres upsert).
+      Tables loaded by the Python ingestion DAGs (raw Delta tables on MinIO -> Postgres).
       dbt only reads them; it never writes here.
     schema: staging
     loaded_at_field: _loaded_at
