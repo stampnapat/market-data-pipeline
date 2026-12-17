@@ -1,6 +1,7 @@
 -- Rolling 30-observation correlation of daily log returns: BTC vs spot gold.
 -- Only days on which BOTH have a close are used (gold doesn't trade on weekends),
--- so a Monday return spans the weekend for both assets alike.
+-- so a Monday return spans the weekend for both assets alike. A return across missing
+-- weekdays (more than spot gold's max_missed_days) is NULL for both: it isn't a daily move.
 with closes as (
     select
         f.price_date,
@@ -16,14 +17,30 @@ common_days as (
     select * from closes where btc_close is not null and xau_close is not null
 ),
 
+lagged as (
+    select
+        *,
+        lag(price_date) over w as prev_date,
+        lag(btc_close)  over w as prev_btc,
+        lag(xau_close)  over w as prev_xau
+    from common_days
+    window w as (order by price_date)
+),
+
 returns as (
     select
-        price_date,
-        btc_close,
-        xau_close,
-        ln(btc_close / lag(btc_close) over (order by price_date)) as btc_log_return,
-        ln(xau_close / lag(xau_close) over (order by price_date)) as xau_log_return
-    from common_days
+        l.price_date,
+        l.btc_close,
+        l.xau_close,
+        case when ok then ln(l.btc_close / l.prev_btc) end as btc_log_return,
+        case when ok then ln(l.xau_close / l.prev_xau) end as xau_log_return
+    from lagged l
+    cross join lateral (
+        select {{ missed_days('l.prev_date', 'l.price_date', 'a.trades_on_weekends') }}
+                   <= a.max_missed_days as ok
+        from {{ ref('dim_asset') }} a
+        where a.asset_code = 'XAU'
+    ) gap
 ),
 
 rolling as (

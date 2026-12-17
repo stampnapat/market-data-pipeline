@@ -5,7 +5,7 @@ models:
     description: >
       7- and 30-observation simple moving averages of the daily close per asset,
       plus a simple trend label (7-day MA above 30-day MA = up). NULL until a window is full,
-      and NULL while a window spans a gap wider than dim_asset.max_return_gap_days.
+      and NULL while a window spans more missing closes than dim_asset.max_missed_days.
     data_tests:
       - unique_combination_of_columns:
           arguments:
@@ -72,19 +72,22 @@ models:
 unit_tests:
   - name: daily_return_is_null_across_a_missing_stretch
     description: >
-      A return is only reported between observations at most max_return_gap_days apart:
-      a weekend for a business-day series is fine, a 12-day hole in a daily series is not
-      (missing days are not one day's move).
+      A return is only reported when at most max_missed_days expected closes are missing
+      between two observations: a weekend for a business-day series is fine, a 12-day hole
+      in a daily series is not, and neither is a missing Thursday and Friday in a
+      business-day series hidden behind the weekend.
     model: mart_daily_volatility
     given:
       - input: ref('dim_asset')
         rows:
-          - {asset_id: 3, asset_code: XAU, asset_class: precious_metal, observations_per_year: 252, max_return_gap_days: 5}
-          - {asset_id: 4, asset_code: TH_GOLD_BAR_965, asset_class: precious_metal, observations_per_year: 365, max_return_gap_days: 1}
+          - {asset_id: 3, asset_code: XAU, asset_class: precious_metal, observations_per_year: 252, trades_on_weekends: false, max_missed_days: 1}
+          - {asset_id: 4, asset_code: TH_GOLD_BAR_965, asset_class: precious_metal, observations_per_year: 365, trades_on_weekends: true, max_missed_days: 0}
       - input: ref('fact_price')
         rows:
           - {asset_id: 3, price_date: 2026-11-20, open_price: 100, high_price: 100, low_price: 100, close_price: 100}
           - {asset_id: 3, price_date: 2026-11-23, open_price: 102, high_price: 102, low_price: 102, close_price: 102}
+          - {asset_id: 3, price_date: 2026-12-09, open_price: 100, high_price: 100, low_price: 100, close_price: 100}
+          - {asset_id: 3, price_date: 2026-12-14, open_price: 97, high_price: 97, low_price: 97, close_price: 97}
           - {asset_id: 4, price_date: 2026-11-08, open_price: 100, high_price: 100, low_price: 100, close_price: 100}
           - {asset_id: 4, price_date: 2026-11-09, open_price: 101, high_price: 101, low_price: 101, close_price: 101}
           - {asset_id: 4, price_date: 2026-11-21, open_price: 107, high_price: 107, low_price: 107, close_price: 107}
@@ -92,6 +95,8 @@ unit_tests:
       rows:
         - {asset_id: 3, price_date: 2026-11-20, daily_return_pct: null}
         - {asset_id: 3, price_date: 2026-11-23, daily_return_pct: '2.0000'}
+        - {asset_id: 3, price_date: 2026-12-09, daily_return_pct: null}
+        - {asset_id: 3, price_date: 2026-12-14, daily_return_pct: null}
         - {asset_id: 4, price_date: 2026-11-08, daily_return_pct: null}
         - {asset_id: 4, price_date: 2026-11-09, daily_return_pct: '1.0000'}
         - {asset_id: 4, price_date: 2026-11-21, daily_return_pct: null}
@@ -99,13 +104,13 @@ unit_tests:
   - name: moving_average_window_does_not_span_a_missing_stretch
     description: >
       A 7-observation window that reaches back across a gap wider than the asset's
-      max_return_gap_days is not a 7-day average, so it is NULL until 7 observations
+      max_missed_days is not a 7-day average, so it is NULL until 7 observations
       after the gap exist.
     model: mart_moving_averages
     given:
       - input: ref('dim_asset')
         rows:
-          - {asset_id: 4, asset_code: TH_GOLD_BAR_965, asset_class: precious_metal, max_return_gap_days: 1}
+          - {asset_id: 4, asset_code: TH_GOLD_BAR_965, asset_class: precious_metal, trades_on_weekends: true, max_missed_days: 0}
       - input: ref('fact_price')
         rows:
           - {asset_id: 4, price_date: 2026-11-01, close_price: 100}
@@ -138,3 +143,30 @@ unit_tests:
         - {asset_id: 4, price_date: 2026-11-24, ma_7: null}
         - {asset_id: 4, price_date: 2026-11-25, ma_7: null}
         - {asset_id: 4, price_date: 2026-11-26, ma_7: '200.00000000'}
+
+  - name: correlation_returns_are_null_across_missing_weekdays
+    description: >
+      BTC and spot gold returns are taken between common days; across a missing Thursday
+      and Friday (Wed -> Mon) neither is a daily move, so both are NULL. Fri -> Mon is fine.
+    model: mart_btc_gold_correlation
+    given:
+      - input: ref('dim_asset')
+        rows:
+          - {asset_id: 1, asset_code: BTC, trades_on_weekends: true, max_missed_days: 0}
+          - {asset_id: 3, asset_code: XAU, trades_on_weekends: false, max_missed_days: 1}
+      - input: ref('fact_price')
+        rows:
+          - {asset_id: 1, price_date: 2026-12-04, close_price: 100}
+          - {asset_id: 3, price_date: 2026-12-04, close_price: 100}
+          - {asset_id: 1, price_date: 2026-12-07, close_price: 110}
+          - {asset_id: 3, price_date: 2026-12-07, close_price: 100}
+          - {asset_id: 1, price_date: 2026-12-09, close_price: 120}
+          - {asset_id: 3, price_date: 2026-12-09, close_price: 100}
+          - {asset_id: 1, price_date: 2026-12-14, close_price: 90}
+          - {asset_id: 3, price_date: 2026-12-14, close_price: 97}
+    expect:
+      rows:
+        - {price_date: 2026-12-04, btc_return_pct: null, xau_return_pct: null}
+        - {price_date: 2026-12-07, btc_return_pct: '9.5310', xau_return_pct: '0.0000'}
+        - {price_date: 2026-12-09, btc_return_pct: '8.7011', xau_return_pct: '0.0000'}
+        - {price_date: 2026-12-14, btc_return_pct: null, xau_return_pct: null}

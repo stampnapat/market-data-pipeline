@@ -1,6 +1,11 @@
 -- Every crypto asset must have a row for every calendar day between its first and last day.
 -- Build the full calendar first and LEFT JOIN onto it: grouping only existing rows
--- can never reveal a day that is missing entirely (we hit exactly this in episode 11).
+-- can never reveal a day that is missing entirely.
+--
+-- A warning inside `dbt build`: the marts are gap-aware, so a missing day must not stop
+-- them (as an error it froze every analytics mart for a week). The `data_checks` DAG runs
+-- it again with missing_day_severity=error, so a gap still turns a task red.
+{{ config(severity=var('missing_day_severity', 'warn')) }}
 with bounds as (
     select asset_id, min(price_date) as first_day, max(price_date) as last_day
     from {{ ref('fact_price') }} f

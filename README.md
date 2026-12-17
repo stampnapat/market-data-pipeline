@@ -91,14 +91,21 @@ Ports are bound to `127.0.0.1` only.
 
 ### Load history (backfill)
 
-In Airflow, unpause `binance_klines`, `fx_rates`, `thai_gold` and `dbt_transform`, then:
+In Airflow, unpause `binance_klines`, `fx_rates`, `gold_spot`, `thai_gold`, `dbt_transform`
+and `data_checks`, then:
 
 ```bash
 docker compose exec airflow-scheduler airflow backfill create \
   --dag-id binance_klines --from-date 2026-08-07 --to-date 2026-11-04
 docker compose exec airflow-scheduler airflow backfill create \
   --dag-id fx_rates --from-date 2026-08-07 --to-date 2026-11-04
+docker compose exec airflow-scheduler airflow backfill create \
+  --dag-id gold_spot --from-date 2026-08-07 --to-date 2026-11-04
 ```
+
+The DAGs use `catchup=False`, so a day the stack was down for is not filled in by
+itself: `data_checks` turns red on the missing crypto day, and the same command with
+that day's range (add `--reprocess-behavior failed` to retry a failed run) fills it.
 
 Each run fetches exactly its UTC day. `dbt_transform` runs automatically after
 loads. Re-running a range is safe (see *Idempotency*). The Thai gold source has
@@ -116,20 +123,24 @@ gold buy/sell, Thai premium over spot and data freshness. Follow
 [docs/metabase.md](docs/metabase.md) to connect Metabase as `metabase_reader`, then
 build the dashboard from code with `python scripts/setup_metabase.py`.
 
-On weekends Thai dealers still publish prices while spot gold and FX don't trade, so
-the premium for a Saturday or Sunday is measured against Friday's spot and FX (the
-latest values at most 4 days old). That is why it can step on weekends.
+Thai dealers publish during the Bangkok day, before that day's spot close and ECB fix
+exist, so the premium compares each Thai price with the latest spot and FX close
+*before* its date (at most 4 days old): Friday's for a Saturday, Sunday or Monday.
+Using the same day's close would let the premium see moves the dealers couldn't have.
 
 The straight segments in the Thai gold charts between 26 November and 9 December are
 a real gap, not interpolated data: the source is latest-only, and runs that started late
 threw those days away before the fix described in
 [docs/design-review.md](docs/design-review.md#late-thai-gold-runs-threw-data-away).
-No daily return is reported across such a gap: `mart_daily_volatility` leaves the return
-NULL when two closes are more than `dim_asset.max_return_gap_days` apart (1 for daily
-series, 5 for business-day series, enough for a weekend plus a holiday). A 6% move over
+No daily return is reported across such a gap. The marts count the *expected* closes
+missing between two observations (calendar days for crypto and Thai gold, weekdays for
+spot gold and FX, via the `missed_days` macro) and leave the return NULL when more than
+`dim_asset.max_missed_days` are missing: 0 for daily series, 1 for spot gold and 2 for
+FX (exchange holidays such as Good Friday and Easter Monday). Counting calendar days
+instead would let a missing Thursday and Friday hide behind a weekend. A 6% move over
 two weeks is not one day's move, and counting it as one would inflate the volatility.
-For the same reason `mart_moving_averages` leaves a 7- or 30-observation average NULL
-while its window spans such a gap.
+The same rule leaves moving averages NULL while their window spans a gap, and keeps
+gaps out of the BTC-gold correlation.
 
 ### Local development
 
@@ -150,7 +161,8 @@ dbt docs generate --profiles-dir . && dbt docs serve --profiles-dir . --port 808
 config/sources.yml        one entry per dataset → one ingestion DAG
 dags/
   ingest_sources.py       DAG factory: fetch → validate → MinIO → staging (+ Asset)
-  dbt_transform.py        dbt build + source freshness, scheduled on Assets
+  dbt_transform.py        dbt build, scheduled on Assets
+  data_checks.py          daily source freshness + missing-day check, on a clock
   pipeline_assets.py      shared Asset definitions
 src/ingestion/
   datasets.py             DatasetSpec: key, schema, staging DDL, row checks per dataset
@@ -185,7 +197,8 @@ erDiagram
         text quote_currency
         text price_unit
         int observations_per_year "annualizes volatility"
-        int max_return_gap_days "widest gap a daily return may span"
+        bool trades_on_weekends "weekday-only series if false"
+        int max_missed_days "missing expected closes a return may span"
     }
     dim_date {
         int date_key PK "YYYYMMDD"
@@ -221,15 +234,15 @@ range, 30-observation volatility of log returns, annualized with 365 or 252),
 `mart_btc_gold_correlation` (30-observation correlation of BTC and gold log returns
 on days both trade) and `mart_thai_gold_premium` (Thai bar sell price vs. spot value
 in THB: XAU × USDTHB × 15.244 g × 0.965 / 31.1035 g per oz, as-of joined to the
-latest spot and FX at most 4 days old).
+previous spot and FX close at most 4 days old).
 
-What the first weeks of data show (early November 2026):
+What the data shows (5 November to 16 December 2026):
 
 | Metric | Value |
 |---|---|
-| Thai gold bar premium over spot | about **+0.27 %** (~175 THB per baht-weight) |
-| 30-day correlation, BTC vs. gold daily returns | **0.36** (range 0.23 to 0.62 over the period) |
-| Annualized volatility | gold ~25 %, BTC ~36 %, ETH ~49 % |
+| Thai gold bar premium over the previous spot close | about **+0.41 %** on average (~250 THB per baht-weight), over the 13 days captured; it swings about ±1 % day to day because spot moves before Thai dealers reprice |
+| 30-day correlation, BTC vs. gold daily returns | **0.38** on average (range 0.09 to 0.62) |
+| Annualized volatility | gold ~25 %, BTC ~45 %, ETH ~54 %, USD/THB ~5 % |
 
 ## Data quality
 
@@ -242,9 +255,10 @@ What the first weeks of data show (early November 2026):
 | dbt | unique / not_null / accepted_values / relationships on keys and FKs | `dbt build` stops downstream models |
 | dbt | composite-key uniqueness, `positive`, OHLC consistency, FX never on weekends | |
 | dbt | every source row finds its `dim_asset` and `dim_date` row (fact_price inner-joins them) | build fails instead of rows silently dropping |
-| dbt | no missing crypto day (calendar LEFT JOIN), 24 candles per day (warn), FX plausibility band (warn) | |
+| dbt | no missing crypto day (calendar LEFT JOIN) | a warning inside `dbt build` (the marts are gap-aware, so a gap must not freeze them); the daily `data_checks` DAG runs it as an error |
+| dbt | 24 candles per day (warn), FX plausibility band (warn) | |
 | dbt | daily return more than 4 SD from the previous 30 returns (warn) | flagged for a human, never removed: the first hits were the real BTC/ETH sell-off of 3–4 Dec 2026 |
-| dbt | source freshness per cadence (Binance 26 h, FX 4 days, Thai gold 3 days) | separate red task, marts still build |
+| dbt | source freshness per cadence (Binance 26 h, FX 4 days, spot gold 4 days, Thai gold 3 days) | red task in the `data_checks` DAG, which runs daily at 03:00 UTC on a clock, so it also catches a pipeline that stopped delivering entirely |
 
 ## Design decisions and trade-offs
 
