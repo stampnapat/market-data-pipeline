@@ -64,22 +64,21 @@ def build_ingestion_dag(source_name: str, source_type: str) -> None:
 
         @task(outlets=[ingested_asset(source_name)])
         def load_to_staging(batch: dict | None) -> int:
-            """Upsert the run's raw partitions into the source's staging table."""
+            """Make the source's staging table match the run's raw partitions."""
             from ingestion.settings import MinioSettings, WarehouseSettings
             from ingestion.sources.registry import load_sources
             from ingestion.storage.delta import RawBatch, read_raw
             from ingestion.storage.postgres import connect, load_table
 
             spec = load_sources(CONFIG_PATH)[source_name].spec
-            table, source = None, "empty batch"  # a day the spec allows to be empty
+            raw, table = None, None  # a day the spec allows to be empty
             if batch is not None:
                 raw = RawBatch.from_xcom(batch)
                 # Reads the version ingest_to_raw recorded, so a retry loads the same rows
                 table = read_raw(raw, MinioSettings.from_env().delta_storage_options())
-                source = raw.source
             conn = connect(WarehouseSettings.from_env())
             try:
-                return load_table(conn, table, source, spec)
+                return load_table(conn, table, raw, spec)
             finally:
                 conn.close()
 

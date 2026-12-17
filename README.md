@@ -149,7 +149,7 @@ uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -e ".[dev,dbt]"
 set -a; source .env; set +a
 
-pytest                                 # 52 unit tests, no network or services
+pytest                                 # unit tests, no network or services (integration tests need .env)
 ruff check . && ruff format --check .
 cd dbt && dbt build --profiles-dir .   # models + data tests against local Postgres
 dbt docs generate --profiles-dir . && dbt docs serve --profiles-dir . --port 8081
@@ -292,8 +292,18 @@ with `delta-rs` (the `deltalake` Python package), so no JVM or Spark cluster is 
 Old versions keep their files until they are vacuumed. Four months of all sources take
 about 12 MB, so this is left manual
 (`DeltaTable(uri).vacuum(retention_hours=168, dry_run=False)`).
-`scripts/migrate_raw_to_delta.py` copied the old Parquet files in, which matters for
+The old Parquet files were copied in once by a migration script (removed after the
+switch, since re-running it would overwrite newer Delta data). That matters for
 latest-only Thai gold: those files were its only raw history.
+
+**Replace or merge.** Most sources deliver whole (symbol, day) partitions, so a run
+replaces its partitions in raw *and* deletes from staging the rows of those partitions
+it no longer has (a row now quarantined, say), in the same transaction as the upsert:
+staging mirrors raw. Thai gold is latest-only: a later run of a day sees only the newest
+announcement, so raw merges on the key and staging never deletes (`DatasetSpec.latest_only`).
+Each commit is tagged with a token, and the version recorded for lineage is the one
+carrying that token, not whatever version the table reached next under concurrent
+backfills.
 
 **One file per symbol per day (small files).** 24 rows per partition is the classic
 small-file problem, accepted because it makes "re-run one day" a single overwrite
