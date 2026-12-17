@@ -76,7 +76,8 @@ Requirements: Docker Desktop (≥ 6 GB RAM for Docker), Python 3.12 and
 ```bash
 git clone https://github.com/stampnapat/market-data-pipeline.git
 cd market-data-pipeline
-cp .env.example .env                 # then replace every change_me_* value
+cp .env.example .env                 # replace every change_me_* value and generate the
+                                     # three empty secrets (commands are in the file)
 docker compose up -d                 # Postgres, MinIO, Airflow, Metabase
 docker compose ps                    # wait until everything is healthy
 ```

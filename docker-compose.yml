@@ -17,8 +17,11 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@postgres:5432/${AIRFLOW_DB_NAME}
-    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
-    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    # `:?` refuses to start with an empty value. An empty JWT secret makes each Airflow
+    # process sign with its own random key, so the scheduler's task tokens are rejected
+    # by the api-server and every task fails.
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?set AIRFLOW_FERNET_KEY in .env (see .env.example)}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set AIRFLOW_JWT_SECRET in .env (see .env.example)}
     # Workers report task state back through the api-server's Execution API
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -90,7 +93,9 @@ services:
       # Scripts in this folder run ONCE, only when the data volume is empty
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${WAREHOUSE_DB}"]
+      # -h 127.0.0.1: on first boot the entrypoint runs init.sh on a socket-only server,
+      # so a socket check would pass before the airflow/metabase databases exist.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${WAREHOUSE_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -98,10 +103,12 @@ services:
   # ---------------------------------------------------------------------------
   # MinIO — S3-compatible object storage for the raw (bronze) layer
   # Official minio/minio images were withdrawn from Docker Hub (Oct 2025).
-  # Chainguard publishes a maintained free build (free tier = 'latest' only).
+  # Chainguard publishes a maintained free build (free tier = 'latest' only), so it is
+  # pinned by digest: Delta's lock-free concurrent commits rely on MinIO's conditional
+  # PUT, and an upstream change shouldn't arrive silently with `docker compose pull`.
   # ---------------------------------------------------------------------------
   minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: cgr.dev/chainguard/minio@sha256:0a01100085e30fb08d2f39e39c9f5c9d83a95707f220b007d813b690cd41622d
     container_name: minio
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
@@ -128,7 +135,7 @@ services:
   # One-shot job: create the raw bucket, then exit.
   # The client image has no shell; MC_HOST_<alias> configures the connection.
   minio-init:
-    image: cgr.dev/chainguard/minio-client:latest
+    image: cgr.dev/chainguard/minio-client@sha256:3b67177c0e12f44f646a5cf21b20fc5a79dd2d7a6b4db632b436f0b9e2e46717
     container_name: minio-init
     depends_on:
       minio:
@@ -222,7 +229,7 @@ services:
       MB_DB_USER: ${METABASE_DB_USER}
       MB_DB_PASS: ${METABASE_DB_PASSWORD}
       # Signs session keys so a leaked app DB can't be used to forge logins
-      MB_SESSION_SECRET_KEY: ${METABASE_SESSION_SECRET_KEY}
+      MB_SESSION_SECRET_KEY: ${METABASE_SESSION_SECRET_KEY:?set METABASE_SESSION_SECRET_KEY in .env (see .env.example)}
       JAVA_OPTS: -Xmx1g
     ports:
       - "127.0.0.1:3000:3000"
