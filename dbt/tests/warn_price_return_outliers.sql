@@ -6,17 +6,30 @@
 -- mart_btc_gold_correlation for the next 30 observations.
 -- The mean and SD use the 30 returns BEFORE the day, so an outlier can't widen the
 -- band that is supposed to catch it.
-with returns as (
+with prices as (
     select
         a.asset_code,
+        a.trades_on_weekends,
+        a.max_missed_days,
         f.price_date,
         f.close_price,
-        -- same rule as mart_daily_volatility: no return across a run of missing days
-        case when f.price_date - lag(f.price_date) over w <= a.max_return_gap_days
-            then ln(f.close_price / lag(f.close_price) over w) end as log_return
+        lag(f.price_date) over w  as prev_date,
+        lag(f.close_price) over w as prev_close
     from {{ ref('fact_price') }} f
     join {{ ref('dim_asset') }} a using (asset_id)
     window w as (partition by f.asset_id order by f.price_date)
+),
+
+returns as (
+    -- same rule as mart_daily_volatility: no return across a run of missing days
+    select
+        asset_code,
+        price_date,
+        close_price,
+        case when {{ missed_days('prev_date', 'price_date', 'trades_on_weekends') }}
+                <= max_missed_days
+            then ln(close_price / prev_close) end as log_return
+    from prices
 ),
 
 scored as (

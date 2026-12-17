@@ -1,5 +1,8 @@
 """Run dbt after ingestion: staging -> intermediate -> marts, with tests.
 
+Freshness and completeness checks live in data_checks.py, on a clock: here they would
+only run when some source delivered, so a pipeline that stopped entirely stayed green.
+
 Data-aware schedule: runs whenever any ingestion DAG reports fresh rows
 (asset `ingested.<source>`), not on a clock. Each run is incremental and
 idempotent, so being triggered by several sources in a morning is harmless.
@@ -18,7 +21,6 @@ from pipeline_assets import ingested_asset, source_entries
 DBT = "/opt/dbt-venv/bin/dbt"  # separate virtualenv, see docker/airflow/Dockerfile
 PROJECT = "--project-dir /opt/pipeline/dbt --profiles-dir /opt/pipeline/dbt"
 
-# ingested.binance_klines | ingested.fx_rates | ingested.thai_gold  (OR: any one triggers)
 ANY_SOURCE_UPDATED = reduce(
     lambda a, b: a | b, [ingested_asset(e["name"]) for e in source_entries()]
 )
@@ -38,18 +40,9 @@ ANY_SOURCE_UPDATED = reduce(
     tags=["transform", "dbt"],
 )
 def dbt_transform():
-    # `dbt build` = seeds + models + tests in dependency order. A failing test
-    # stops the models downstream of it, so bad data never reaches the marts.
-    build = BashOperator(task_id="dbt_build", bash_command=f"{DBT} build {PROJECT}")
-
-    # Separate task: a stale source turns this red without blocking the marts above.
-    freshness = BashOperator(
-        task_id="dbt_source_freshness",
-        bash_command=f"{DBT} source freshness {PROJECT}",
-        retries=0,
-    )
-
-    build >> freshness
+    # `dbt build` = seeds + models + tests in dependency order. A failing test stops the
+    # models downstream of it. Gaps are only warnings here; data_checks fails on them.
+    BashOperator(task_id="dbt_build", bash_command=f"{DBT} build {PROJECT}")
 
 
 dbt_transform()

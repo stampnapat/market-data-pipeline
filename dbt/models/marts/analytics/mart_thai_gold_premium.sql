@@ -1,8 +1,10 @@
 -- Thai 96.5% gold bar price vs. what the same gold is worth at spot, in THB.
 --   implied THB per baht-weight = XAU (USD/oz) * USDTHB * 15.244 g * 0.965 / 31.1034768 g/oz
 --   premium = Thai dealer sell price - implied spot value
--- Spot and FX use the latest value on or before the Thai date (no FX/spot on weekends),
--- and only if it is at most 4 days old.
+-- Spot and FX use the latest close BEFORE the Thai date, and only if it is at most 4 days
+-- old. Thai dealers publish during the Bangkok day (02:00-10:30 UTC), before that day's
+-- spot close (~24:00 UTC) and ECB fix (~14:15 UTC) exist, so a same-day close would
+-- compare the Thai price with moves its dealers couldn't have seen.
 {% set grams_per_baht_weight = 15.244 %}
 {% set purity = 0.965 %}
 {% set grams_per_troy_ounce = 31.1034768 %}
@@ -26,7 +28,7 @@ priced as (
         select f.price_date, f.close_price
         from {{ ref('fact_price') }} f
         join {{ ref('dim_asset') }} a using (asset_id)
-        where a.asset_code = 'XAU' and f.price_date <= t.price_date
+        where a.asset_code = 'XAU' and f.price_date < t.price_date
         order by f.price_date desc
         limit 1
     ) spot
@@ -34,7 +36,7 @@ priced as (
         select f.price_date, f.close_price
         from {{ ref('fact_price') }} f
         join {{ ref('dim_asset') }} a using (asset_id)
-        where a.asset_code = 'USDTHB' and f.price_date <= t.price_date
+        where a.asset_code = 'USDTHB' and f.price_date < t.price_date
         order by f.price_date desc
         limit 1
     ) fx

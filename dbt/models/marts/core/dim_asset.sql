@@ -8,5 +8,7 @@ select
     price_unit,
     source_system,
     observations_per_year, -- price observations per year, for annualizing volatility
-    max_return_gap_days    -- widest gap a close-to-close return may span (1 daily, 5 business-day)
+    trades_on_weekends,    -- false: a close is expected on weekdays only
+    max_missed_days        -- expected closes that may be absent between two neighbours and still
+                           -- count as consecutive: 0 for daily series, 1-2 for exchange holidays
 from {{ ref('asset_reference') }}

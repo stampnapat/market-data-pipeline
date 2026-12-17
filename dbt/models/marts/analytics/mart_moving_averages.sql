@@ -2,7 +2,7 @@
 -- Windows count price observations: crypto trades every day (= calendar days),
 -- FX and gold only on business days. A window that isn't full yet returns NULL
 -- instead of a misleading average of fewer points. So does a window with a hole in it:
--- if two neighbouring closes inside it are more than dim_asset.max_return_gap_days apart
+-- if more than dim_asset.max_missed_days expected closes are missing between two neighbours
 -- (e.g. a run of missing Thai gold days), seven rows can span a month, which isn't a
 -- 7-day average.
 with prices as (
@@ -12,12 +12,22 @@ with prices as (
         a.asset_class,
         f.price_date,
         f.close_price,
-        -- 1 when this close is too far from the previous one to sit in the same window
-        case when f.price_date - lag(f.price_date) over w > a.max_return_gap_days
-            then 1 else 0 end as gap_before
+        a.trades_on_weekends,
+        a.max_missed_days,
+        lag(f.price_date) over w as prev_date
     from {{ ref('fact_price') }} f
     join {{ ref('dim_asset') }} a using (asset_id)
     window w as (partition by f.asset_id order by f.price_date)
+),
+
+gaps as (
+    -- 1 when this close is too far from the previous one to sit in the same window
+    select
+        *,
+        case when {{ missed_days('prev_date', 'price_date', 'trades_on_weekends') }}
+                > max_missed_days
+            then 1 else 0 end as gap_before
+    from prices
 ),
 
 windowed as (
@@ -29,7 +39,7 @@ windowed as (
         avg(close_price) over w30  as avg_30,
         count(*)         over w30  as n_30,
         sum(gap_before)  over g30  as gaps_30
-    from prices
+    from gaps
     window
         w7  as (partition by asset_id order by price_date rows between 6 preceding and current row),
         w30 as (partition by asset_id order by price_date rows between 29 preceding and current row),
