@@ -44,7 +44,7 @@ def test_window_larger_than_api_limit_is_rejected(binance_source, fake_binance):
 
 def test_accepts_pendulum_datetimes_from_airflow(binance_source, fake_binance):
     """Regression: Airflow passes pendulum datetimes; dividing their difference
-    by a stdlib timedelta used to raise AttributeError (episode 10)."""
+    by a stdlib timedelta used to raise AttributeError."""
     start = pendulum.datetime(2026, 11, 1, tz="UTC")
     records = binance_source.fetch(start, start.add(days=1))
     assert len(records) == 3

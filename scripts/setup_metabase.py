@@ -237,7 +237,7 @@ ORDER BY a.asset_code""",
 
 # (card name, col, row, width, height) on Metabase's 24-column grid
 LAYOUT = [
-    ("Latest snapshot", 0, 0, 24, 8),  # tall enough for all 7 asset rows
+    ("Latest snapshot", 0, 0, 24, 8),  # tall enough for all 6 asset rows
     ("BTC: daily close with 7/30-day moving averages", 0, 8, 12, 7),
     ("ETH: daily close with 7/30-day moving averages", 12, 8, 12, 7),
     ("XAU: daily close with 7/30-day moving averages", 0, 15, 12, 7),
@@ -343,7 +343,9 @@ def upsert_dashboard(mb: Metabase, collection_id: int, card_ids: dict[str, int])
     mb.put(
         f"/api/dashboard/{dashboard_id}",
         {
-            "description": "Crypto, FX and Thai gold from the market-data pipeline (marts schema).",
+            "description": (
+                "Crypto, spot gold, FX and Thai gold from the market-data pipeline (marts schema)."
+            ),
             "dashcards": dashcards,
         },
     )

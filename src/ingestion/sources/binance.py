@@ -59,8 +59,8 @@ CREATE TABLE IF NOT EXISTS staging.binance_klines (
     volume        numeric(28, 8) NOT NULL,
     quote_volume  numeric(28, 8) NOT NULL,
     trade_count   bigint         NOT NULL,
-    _ingested_at  timestamptz    NOT NULL,  -- when the raw file was written
-    _source_file  text           NOT NULL,  -- lineage: which raw file this row came from
+    _ingested_at  timestamptz    NOT NULL,  -- when the raw row was written
+    _source_file  text           NOT NULL,  -- lineage: <raw Delta table uri>@v<version>
     _loaded_at    timestamptz    NOT NULL DEFAULT now(),
     PRIMARY KEY (symbol, open_time)
 );

@@ -118,6 +118,8 @@ class TwelveDataSource(Source):
                     "start_date": first_day.isoformat(),
                     "end_date": end_day.isoformat(),  # exclusive
                     "order": "asc",
+                    # the default is 30 bars, which would silently cut a window over 30 days
+                    "outputsize": 5000,
                 },
                 timeout=15,
             )
