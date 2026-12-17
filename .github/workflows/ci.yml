@@ -30,6 +30,25 @@ jobs:
       - name: Pytest
         run: pytest -v
 
+  dags:
+    name: DAGs parse under Airflow
+    runs-on: ubuntu-latest
+    env:
+      AIRFLOW_VERSION: "3.3.2"  # same as docker/airflow/Dockerfile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      # Same constraints file as the image, so parsing here matches parsing there
+      - name: Install Airflow and the package
+        run: |
+          CONSTRAINTS="https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.12.txt"
+          pip install "apache-airflow==${AIRFLOW_VERSION}" -r docker/airflow/requirements.txt -e . pytest --constraint "$CONSTRAINTS"
+      - name: DagBag import test
+        run: pytest -v tests/test_dags.py
+
   dbt:
     name: dbt build on a fresh Postgres
     runs-on: ubuntu-latest
